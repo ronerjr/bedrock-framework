@@ -4,7 +4,11 @@ All notable changes to Bedrock Java are documented here. This project follows
 [Semantic Versioning](https://semver.org/). Versions before 2.0.0 were educational
 milestones; 2.0.0 is the first release with a deliberate security posture.
 
-## [Unreleased]
+## [3.0.0] - Rate limiting and test hygiene
+
+Version 3.0.0 is the first release of the 3.x line. It adds the rate limiter from the roadmap's v3.0 and the
+work that followed the 2.1.0 release. The breaking change below is the one that matters for upgrades.
+
 
 ### Breaking changes
 
