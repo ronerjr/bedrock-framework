@@ -1,5 +1,8 @@
 package com.bedrock.core;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import com.bedrock.exception.BedrockException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,6 +29,12 @@ public class Router {
 
     public void addRoute(String method, String path, Handler handler) {
         String key = method.toUpperCase() + ":" + path;
+        if (routes.containsKey(key)) {
+            throw new BedrockException(
+                "Duplicate route: " + method.toUpperCase() + " " + path + " is already registered.",
+                "Register each method and path once. Remove the second registration, or change its path."
+            );
+        }
         routes.put(key, handler);
         BedrockLogger.info("ROUTER", "Route registered: " + method.toUpperCase() + " " + path);
     }
@@ -86,7 +95,7 @@ public class Router {
                     if (rSeg.startsWith("{") && rSeg.endsWith("}")) {
                         // It's a variable, extract the name without braces and populate the map
                         String paramName = rSeg.substring(1, rSeg.length() - 1);
-                        extractedParams.put(paramName, reqSeg);
+                        extractedParams.put(paramName, decodeSegment(reqSeg));
                     } else if (!rSeg.equals(reqSeg)) {
                         // Static segment didn't match, abort this route
                         match = false;
@@ -102,6 +111,14 @@ public class Router {
         }
         
         return null; // No route found (404)
+    }
+
+    /**
+     * Matching runs on the raw (still percent-encoded) path, so an encoded slash such as %2F
+     * cannot change how many segments a request has. Parameter values are decoded here.
+     */
+    private static String decodeSegment(String rawSegment) {
+        return URLDecoder.decode(rawSegment.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 
     public List<Middleware> getBeforeMiddlewares() {

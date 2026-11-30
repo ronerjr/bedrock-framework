@@ -466,19 +466,25 @@ public class BedrockApp implements AutoCloseable {
 
             String httpMethod = routeInfo.httpMethod();
             String path = routeInfo.path();
+            method.setAccessible(true); // once at bind time, not on every request
 
             Handler handler = ctx -> {
                 try {
-                    method.setAccessible(true);
                     Parameter[] parameters = method.getParameters();
                     Object[] args = new Object[parameters.length];
 
+                    // The body is read at most once per request, however many DTO parameters there are
+                    String body = null;
+                    boolean bodyRead = false;
                     for (int i = 0; i < parameters.length; i++) {
                         Class<?> paramType = parameters[i].getType();
                         if (paramType.equals(Context.class)) {
                             args[i] = ctx;
                         } else {
-                            String body = ctx.body();
+                            if (!bodyRead) {
+                                body = ctx.body();
+                                bodyRead = true;
+                            }
                             if (body == null || body.trim().isEmpty()) {
                                 args[i] = null;
                             } else {
@@ -597,7 +603,7 @@ public class BedrockApp implements AutoCloseable {
                 Context ctx = new Context(exchange, pathParams);
 
                 String method = exchange.getRequestMethod();
-                String path = exchange.getRequestURI().getPath();
+                String path = exchange.getRequestURI().getRawPath();
 
                 try {
                     for (Middleware middleware : router.getBeforeMiddlewares()) {

@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 
 /**
  * The heart of the Bedrock Java Inversion of Control (IoC) Engine.
@@ -20,7 +21,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class BedrockContainer {
     
     private final ConcurrentHashMap<Class<?>, Object> beans = new ConcurrentHashMap<>();
-    private final Set<Class<?>> registeredClasses = new HashSet<>();
+    /** Insertion-ordered and thread-safe: lookups iterate it without ConcurrentModificationException. */
+    private final Set<Class<?>> registeredClasses = new CopyOnWriteArraySet<>();
     private final ConcurrentHashMap<Class<?>, Class<?>> interfaceBindings = new ConcurrentHashMap<>();
 
     /**
@@ -30,7 +32,7 @@ public class BedrockContainer {
      * When any constructor requests 'interfaceClass', the container will automatically
      * instantiate and inject 'implementationClass'.
      */
-    public <T> BedrockContainer bind(Class<T> interfaceClass, Class<? extends T> implementationClass) {
+    public synchronized <T> BedrockContainer bind(Class<T> interfaceClass, Class<? extends T> implementationClass) {
         if (!interfaceClass.isInterface()) {
             throw new BedrockException(
                 "Cannot bind non-interface '" + interfaceClass.getSimpleName() + "' as an abstraction.",
@@ -55,7 +57,7 @@ public class BedrockContainer {
      * as a singleton bean in the container.
      * When any component declares this type as a constructor parameter, Bedrock injects this instance.
      */
-    public <T> BedrockContainer registerInstance(Class<T> type, T instance) {
+    public synchronized <T> BedrockContainer registerInstance(Class<T> type, T instance) {
         if (type == null || instance == null) {
             throw new BedrockException(
                 "Cannot register null type or instance in IoC container.",
@@ -71,7 +73,7 @@ public class BedrockContainer {
     /**
      * Registers and instantiates classes, resolving their internal dependencies.
      */
-    public void register(Class<?>... classes) {
+    public synchronized void register(Class<?>... classes) {
         registeredClasses.addAll(Arrays.asList(classes));
         
         for (Class<?> clazz : classes) {
@@ -93,13 +95,7 @@ public class BedrockContainer {
         if (clazz.isInterface()) {
             Class<?> impl = interfaceBindings.get(clazz);
             if (impl == null) {
-                // Fallback: search registeredClasses for a class implementing clazz
-                for (Class<?> candidate : registeredClasses) {
-                    if (clazz.isAssignableFrom(candidate) && !candidate.isInterface()) {
-                        impl = candidate;
-                        break;
-                    }
-                }
+                impl = uniqueImplementation(clazz);
             }
             if (impl == null) {
                 throw new BedrockException(
@@ -164,15 +160,11 @@ public class BedrockContainer {
                 // Polymorphism support: If param is an interface, check bindings or candidates
                 if (paramType.isInterface()) {
                     Class<?> bound = interfaceBindings.get(paramType);
+                    if (bound == null) {
+                        bound = uniqueImplementation(paramType);
+                    }
                     if (bound != null) {
                         actualTypeToResolve = bound;
-                    } else {
-                        for (Class<?> candidate : registeredClasses) {
-                            if (paramType.isAssignableFrom(candidate) && !candidate.isInterface()) {
-                                actualTypeToResolve = candidate;
-                                break;
-                            }
-                        }
                     }
                 }
                 
@@ -221,14 +213,36 @@ public class BedrockContainer {
         }
         Object bean = beans.get(clazz);
         if (bean == null) {
-            // Try polymorphism
-            for (Object registeredBean : beans.values()) {
-                if (clazz.isAssignableFrom(registeredBean.getClass())) {
-                    return (T) registeredBean;
+            // Polymorphic lookup in registration order, so the answer never depends on hash order
+            for (Class<?> candidate : registeredClasses) {
+                if (clazz.isAssignableFrom(candidate) && beans.containsKey(candidate)) {
+                    return (T) beans.get(candidate);
                 }
             }
         }
         return (T) bean;
+    }
+
+    /**
+     * Finds the single concrete class that implements {@code iface} among the registered classes.
+     * Returns null when none does. Two or more candidates are ambiguous: Bedrock refuses to guess,
+     * and asks for an explicit {@link #bind(Class, Class)}.
+     */
+    private Class<?> uniqueImplementation(Class<?> iface) {
+        Class<?> found = null;
+        for (Class<?> candidate : registeredClasses) {
+            if (iface.isAssignableFrom(candidate) && !candidate.isInterface()) {
+                if (found != null) {
+                    throw new BedrockException(
+                        "Ambiguous dependency: more than one class implements '" + iface.getSimpleName()
+                            + "' ('" + found.getSimpleName() + "' and '" + candidate.getSimpleName() + "').",
+                        "Choose one with app.bind(" + iface.getSimpleName() + ".class, YourImpl.class)."
+                    );
+                }
+                found = candidate;
+            }
+        }
+        return found;
     }
 
     /**

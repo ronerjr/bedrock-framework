@@ -561,9 +561,16 @@ public final class BedrockJson {
                             }
                             pos += 4;
                         }
-                        default -> sb.append(esc);
+                        default -> throw malformed(
+                            "Malformed JSON: invalid escape sequence '\\" + esc + "' at position " + (pos - 1) + ".",
+                            "Use one of the JSON escapes: \\\" \\\\ \\/ \\b \\f \\n \\r \\t \\uXXXX.");
                     }
                 } else {
+                    if (c < 0x20) {
+                        throw malformed(
+                            "Malformed JSON: unescaped control character (code " + (int) c + ") inside a string at position " + (pos - 1) + ".",
+                            "Escape control characters, for example \\n for a newline.");
+                    }
                     sb.append(c);
                 }
             }
@@ -573,15 +580,30 @@ public final class BedrockJson {
         private Number parseNumber() {
             int start = pos;
             if (peek() == '-') pos++;
-            while (pos < src.length() && Character.isDigit(src.charAt(pos))) {
+            int intStart = pos;
+            while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
                 pos++;
+            }
+            // RFC 8259: no leading zeros ("0" alone is fine, "01" is not), and at least one digit
+            if (pos == intStart) {
+                throw malformed("Malformed JSON number at position " + start + ": digits expected.",
+                        "Check the numeric syntax of your JSON payload.");
+            }
+            if (src.charAt(intStart) == '0' && pos - intStart > 1) {
+                throw malformed("Malformed JSON number '" + src.substring(start, pos) + "': leading zeros are not allowed.",
+                        "Remove leading zeros from numeric values.");
             }
             boolean isDecimal = false;
             if (pos < src.length() && src.charAt(pos) == '.') {
                 isDecimal = true;
                 pos++;
-                while (pos < src.length() && Character.isDigit(src.charAt(pos))) {
+                int fracStart = pos;
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
                     pos++;
+                }
+                if (pos == fracStart) {
+                    throw malformed("Malformed JSON number '" + src.substring(start, pos) + "': digits expected after '.'.",
+                            "Check the numeric syntax of your JSON payload.");
                 }
             }
             if (pos < src.length() && (src.charAt(pos) == 'e' || src.charAt(pos) == 'E')) {
@@ -590,8 +612,13 @@ public final class BedrockJson {
                 if (pos < src.length() && (src.charAt(pos) == '+' || src.charAt(pos) == '-')) {
                     pos++;
                 }
-                while (pos < src.length() && Character.isDigit(src.charAt(pos))) {
+                int expStart = pos;
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
                     pos++;
+                }
+                if (pos == expStart) {
+                    throw malformed("Malformed JSON number '" + src.substring(start, pos) + "': exponent digits expected.",
+                            "Check the numeric syntax of your JSON payload.");
                 }
             }
             String numStr = src.substring(start, pos);
@@ -609,6 +636,10 @@ public final class BedrockJson {
                 throw malformed("Malformed JSON number '" + numStr + "' at position " + start + ".",
                         "Check the numeric syntax of your JSON payload.");
             }
+        }
+
+        private static boolean isAsciiDigit(char c) {
+            return c >= '0' && c <= '9';
         }
 
         private Boolean parseBoolean() {
