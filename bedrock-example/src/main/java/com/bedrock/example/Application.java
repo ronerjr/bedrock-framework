@@ -1,6 +1,7 @@
 package com.bedrock.example;
 
 import com.bedrock.core.BedrockApp;
+import com.bedrock.core.BedrockLogger;
 import com.bedrock.example.ws.ChatPlayground;
 import com.bedrock.example.ws.ChatWebSocket;
 import com.bedrock.jdbc.BedrockJdbc;
@@ -20,7 +21,7 @@ public class Application {
         
         // 1. Before Middleware: Intercepts before the Handler
         app.before(ctx -> {
-            System.out.println("[LOG] 🪵 Request intercepted at: " + ctx.path());
+            BedrockLogger.info("HTTP", "Request intercepted at: " + ctx.path());
         });
         
         // 2. After Middleware: Intercepts before flushing to network
