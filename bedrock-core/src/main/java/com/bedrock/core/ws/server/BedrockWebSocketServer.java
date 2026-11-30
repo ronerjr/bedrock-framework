@@ -95,12 +95,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class BedrockWebSocketServer implements AutoCloseable {
 
+    /** Default maximum number of simultaneous connections (handshakes in progress included). */
+    public static final int DEFAULT_MAX_CONNECTIONS = 1024;
+
+    /** Default maximum payload size of one message, including fragmented messages (1 MB). */
+    public static final int DEFAULT_MAX_MESSAGE_BYTES = 1024 * 1024;
+
     private final String host;
     private final int configuredPort;
+    private final int maxConnections;
+    private final int maxMessageBytes;
     private final Map<String, WebSocketEndpointBinding> routes = new ConcurrentHashMap<>();
     private final WebSocketSessionRegistry sessionRegistry = new WebSocketSessionRegistry();
     private final WebSocketClientHandler clientHandler;
-    private final int maxPayloadSize;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -115,13 +122,13 @@ public class BedrockWebSocketServer implements AutoCloseable {
     private final AtomicBoolean heartbeatRunning = new AtomicBoolean(false);
 
     /**
-     * Creates a WebSocket server configured for localhost and the specified port.
-     * Use port 0 for an ephemeral port dynamically assigned by the OS.
+     * Creates a WebSocket server bound to the loopback interface ({@code 127.0.0.1}) and the
+     * specified port. Use port 0 for an ephemeral port dynamically assigned by the OS.
      *
      * @param port Port number (0 for ephemeral).
      */
     public BedrockWebSocketServer(int port) {
-        this("0.0.0.0", port, WebSocketClientHandler.DEFAULT_MAX_PAYLOAD_SIZE);
+        this("127.0.0.1", port);
     }
 
     /**
@@ -131,48 +138,36 @@ public class BedrockWebSocketServer implements AutoCloseable {
      * @param port Port number (0 for ephemeral).
      */
     public BedrockWebSocketServer(String host, int port) {
-        this(host, port, WebSocketClientHandler.DEFAULT_MAX_PAYLOAD_SIZE);
+        this(host, port, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_MESSAGE_BYTES);
     }
 
     /**
-     * Creates a WebSocket server configured for a specific bind host, port, and maximum frame payload size.
+     * Creates a WebSocket server with an explicit maximum message size and the default connection limit.
      *
-     * @param host           Bind host (e.g. "0.0.0.0" or "127.0.0.1").
+     * @param host           Bind host (blank or null means loopback {@code 127.0.0.1}).
      * @param port           Port number (0 for ephemeral).
-     * @param maxPayloadSize Maximum allowed frame payload size in bytes.
+     * @param maxPayloadSize Maximum payload size of one message in bytes.
      */
     public BedrockWebSocketServer(String host, int port, int maxPayloadSize) {
-        this.host = (host == null || host.isBlank()) ? "0.0.0.0" : host.trim();
+        this(host, port, DEFAULT_MAX_CONNECTIONS, maxPayloadSize);
+    }
+
+    /**
+     * Creates a WebSocket server with explicit resource limits.
+     *
+     * @param host            Bind host (blank or null means loopback {@code 127.0.0.1}).
+     * @param port            Port number (0 for ephemeral).
+     * @param maxConnections  Maximum simultaneous connections; extra clients get HTTP 503.
+     * @param maxMessageBytes Maximum payload size of one message (fragments included); larger
+     *                        messages are closed with status 1009 (Message Too Big).
+     */
+    public BedrockWebSocketServer(String host, int port, int maxConnections, int maxMessageBytes) {
+        this.host = (host == null || host.isBlank()) ? "127.0.0.1" : host.trim();
         this.configuredPort = port;
         this.boundPort = port;
-        this.maxPayloadSize = maxPayloadSize > 0 ? maxPayloadSize : WebSocketClientHandler.DEFAULT_MAX_PAYLOAD_SIZE;
-        this.clientHandler = new WebSocketClientHandler(this.routes, this.sessionRegistry, this.maxPayloadSize);
-    }
-
-    /**
-     * Enables automatic server-to-client RFC 6455 Ping heartbeat keep-alive.
-     * When running, a background Virtual Thread periodically broadcasts a Ping frame
-     * to all active sessions in the registry.
-     *
-     * @param interval Interval duration between Ping probes (must be positive).
-     * @return This server instance for fluent chaining.
-     */
-    public BedrockWebSocketServer enableHeartbeat(Duration interval) {
-        Objects.requireNonNull(interval, "Heartbeat interval cannot be null");
-        if (interval.isNegative() || interval.isZero()) {
-            throw new IllegalArgumentException("Heartbeat interval must be positive");
-        }
-        this.heartbeatInterval = interval;
-        return this;
-    }
-
-    /**
-     * Returns the configured maximum frame payload size in bytes.
-     *
-     * @return Max payload size in bytes.
-     */
-    public int getMaxPayloadSize() {
-        return maxPayloadSize;
+        this.maxConnections = maxConnections;
+        this.maxMessageBytes = maxMessageBytes;
+        this.clientHandler = new WebSocketClientHandler(this.routes, this.sessionRegistry, maxConnections, maxMessageBytes);
     }
 
     /**
@@ -252,6 +247,77 @@ public class BedrockWebSocketServer implements AutoCloseable {
     }
 
     /**
+     * Returns the configured bind address (e.g. {@code "127.0.0.1"}).
+     *
+     * @return Bind host string.
+     */
+    public String getHost() {
+        return host;
+    }
+
+    /**
+     * Sets the handshake and idle timeouts. Call before {@link #start()} or at any time; the new
+     * values apply to connections accepted afterwards and to the running watchdog.
+     *
+     * @param handshake Maximum time for a client to complete the HTTP upgrade (default 10 s).
+     * @param idle      Maximum silence on an open connection before it is closed (default 5 min).
+     * @return This server for fluent chaining.
+     */
+    public BedrockWebSocketServer setTimeouts(java.time.Duration handshake, java.time.Duration idle) {
+        clientHandler.setTimeouts(handshake, idle);
+        return this;
+    }
+
+    /**
+     * Sets the browser origins allowed to open WebSocket connections (replaces any earlier list). Same-host origins (the page was
+     * served from the same host name as the WebSocket endpoint, port ignored) are always allowed;
+     * any other origin is refused with HTTP 403.
+     *
+     * @param origins Origins such as {@code https://app.example.com}.
+     * @return This server for fluent chaining.
+     */
+    public BedrockWebSocketServer allowOrigins(String... origins) {
+        clientHandler.setAllowedOrigins(java.util.Set.of(origins));
+        return this;
+    }
+
+    /** @return The maximum number of simultaneous connections. */
+    public int getMaxConnections() {
+        return maxConnections;
+    }
+
+    /** @return The maximum payload size of one message in bytes. */
+    public int getMaxMessageBytes() {
+        return maxMessageBytes;
+    }
+
+    /**
+     * Enables automatic server-to-client RFC 6455 Ping heartbeat keep-alive.
+     * When running, a background Virtual Thread periodically broadcasts a Ping frame
+     * to all active sessions in the registry.
+     *
+     * @param interval Interval duration between Ping probes (must be positive).
+     * @return This server instance for fluent chaining.
+     */
+    public BedrockWebSocketServer enableHeartbeat(Duration interval) {
+        Objects.requireNonNull(interval, "Heartbeat interval cannot be null");
+        if (interval.isNegative() || interval.isZero()) {
+            throw new IllegalArgumentException("Heartbeat interval must be positive");
+        }
+        this.heartbeatInterval = interval;
+        return this;
+    }
+
+    /**
+     * Returns the maximum payload size of one message in bytes (same value as {@link #getMaxMessageBytes()}).
+     *
+     * @return Max payload size in bytes.
+     */
+    public int getMaxPayloadSize() {
+        return maxMessageBytes;
+    }
+
+    /**
      * Returns the bound local TCP port.
      * If configured with port 0, returns the actual ephemeral port allocated by the operating system.
      *
@@ -290,6 +356,7 @@ public class BedrockWebSocketServer implements AutoCloseable {
 
             this.boundPort = ((InetSocketAddress) serverChannel.getLocalAddress()).getPort();
 
+            clientHandler.startWatchdog();
             acceptThread = Thread.ofVirtual()
                     .name("ws-accept-" + boundPort)
                     .start(this::acceptLoop);
@@ -338,6 +405,7 @@ public class BedrockWebSocketServer implements AutoCloseable {
             }
 
             // 3. Gracefully close all active sessions with 1001 Going Away
+            clientHandler.stopWatchdog();
             sessionRegistry.closeAll(WebSocketCloseStatus.GOING_AWAY_CODE, "Server shutting down");
             BedrockLogger.info("WS-SERVER", "WebSocket server stopped cleanly.");
         }

@@ -1,5 +1,6 @@
 package com.bedrock.core.ws.server;
 
+import com.bedrock.core.BedrockLogger;
 import com.bedrock.core.ws.protocol.WebSocketCloseStatus;
 import com.bedrock.core.ws.protocol.WebSocketFrameWriter;
 
@@ -10,54 +11,34 @@ import java.nio.channels.SocketChannel;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 🎓 BEDROCK TUTORIAL: Carrier-Unmounting Standard WebSocket Session
+ * Default {@link BedrockWebSocketSession} implementation.
  *
- * <p>This class provides the concrete implementation of {@link BedrockWebSocketSession}.
- * It coordinates with the Java 21 Project Loom runtime to deliver high-throughput,
- * non-blocking WebSocket communication while maintaining clean, imperative code style.</p>
+ * <p><b>Outbound flow control.</b> {@code send} never touches the network. Each frame is placed in a
+ * bounded per-session queue, and a dedicated virtual thread drains it to the socket. Without this,
+ * one client that stops reading would block the thread that broadcasts to everybody. If a client
+ * falls more than {@link #OUTBOUND_CAPACITY} frames behind, the session is closed as a slow consumer.</p>
  *
- * <h3>1. The Physics of SocketChannel Write Contention:</h3>
- * <p>
- * When 10,000 clients participate in a broadcast chat room or telemetry stream, multiple
- * Virtual Threads can invoke {@link #send(String)} on the same session concurrently.
- * A {@link SocketChannel} write operation is NOT atomic in Java NIO. If Thread 1 writes half
- * of an 8 KB Text frame and Thread 2 simultaneously writes a 6-byte Pong control frame,
- * the Pong frame bytes will be physically spliced directly into the payload of the Text frame.
- * The remote client's frame parser will fail with an RFC 6455 {@code 1002 (Protocol Error)}.
- * </p>
- *
- * <h3>2. Why ReentrantLock Over Synchronized:</h3>
- * <p>
- * In JDK 21 Project Loom, entering a {@code synchronized (this)} block can <b>pin</b> the
- * virtual thread to its operating system carrier thread if blocking occurs inside the block.
- * When carrier threads are pinned, the carrier {@link java.util.concurrent.ForkJoinPool}
- * cannot schedule other virtual threads on those OS threads, causing latency spikes and
- * thread starvation under high concurrency.
- * </p>
- * <p>
- * In contrast, {@link ReentrantLock} was completely refactored in Java 21 to integrate with
- * Loom's continuation scheduler. When a virtual thread encounters contention on a
- * {@link ReentrantLock}, it yields its OS carrier thread smoothly, allowing the JVM to
- * process other network events without starvation.
- * </p>
- *
- * <h3>3. Idempotent Close Handshake:</h3>
- * <p>
- * Connection termination is guarded by an {@link AtomicBoolean}. The first call to {@link #close(int, String)}
- * transmits a compliant RFC 6455 Close frame, unregisters the session from {@link WebSocketSessionRegistry},
- * and releases the underlying channel. Subsequent calls are safe no-ops.
- * </p>
- *
- * @see BedrockWebSocketSession
- * @see WebSocketSessionRegistry
- * @see WebSocketClientHandler
+ * <p>Frames written directly with {@link #writeRaw(ByteBuffer)} (pongs, echoes, close replies) go
+ * straight to the socket under the write lock, so each frame stays atomic.</p>
  */
 public class StandardWebSocketSession implements BedrockWebSocketSession {
+
+    /** Maximum frames queued for one client before it is treated as a slow consumer. */
+    public static final int OUTBOUND_CAPACITY = 1024;
+
+    /** How long {@link #close(int, String)} waits for queued frames (including the close frame) to flush. */
+    private static final long CLOSE_FLUSH_TIMEOUT_MILLIS = 500;
+
+    /** Sentinel placed on the queue to stop the writer thread. */
+    private static final byte[] POISON = new byte[0];
 
     private final String id;
     private final SocketChannel channel;
@@ -73,15 +54,9 @@ public class StandardWebSocketSession implements BedrockWebSocketSession {
     private final ReentrantLock writeLock = new ReentrantLock();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Map<String, Object> attributes = new ConcurrentHashMap<>();
+    private final LinkedBlockingQueue<byte[]> outbound = new LinkedBlockingQueue<>(OUTBOUND_CAPACITY);
+    private final CountDownLatch writerFinished = new CountDownLatch(1);
 
-    /**
-     * Constructs a new {@code StandardWebSocketSession}.
-     *
-     * @param id       Unique session identifier.
-     * @param channel  Underlying Java NIO SocketChannel.
-     * @param path     Normalized endpoint URI path.
-     * @param registry Session registry tracking active connections.
-     */
     public StandardWebSocketSession(String id,
                                    SocketChannel channel,
                                    String path,
@@ -120,6 +95,7 @@ public class StandardWebSocketSession implements BedrockWebSocketSession {
         } catch (IOException ignore) {
         }
         this.remoteAddress = addr;
+        Thread.ofVirtual().name("ws-writer-" + id).start(this::writerLoop);
     }
 
     @Override
@@ -160,32 +136,20 @@ public class StandardWebSocketSession implements BedrockWebSocketSession {
 
     @Override
     public void send(String message) {
-        if (!isOpen()) {
-            throw new IllegalStateException("Cannot send message: WebSocket session is closed (id=" + id + ")");
-        }
-        byte[] frameBytes = WebSocketFrameWriter.createTextFrame(message);
-        writeFrameUnderLock(frameBytes);
+        enqueue(WebSocketFrameWriter.createTextFrame(message));
     }
 
     @Override
     public void send(byte[] data) {
-        if (!isOpen()) {
-            throw new IllegalStateException("Cannot send data: WebSocket session is closed (id=" + id + ")");
-        }
-        byte[] frameBytes = WebSocketFrameWriter.createBinaryFrame(data);
-        writeFrameUnderLock(frameBytes);
+        enqueue(WebSocketFrameWriter.createBinaryFrame(data));
     }
 
     @Override
     public void sendPing(byte[] applicationData) {
-        if (!isOpen()) {
-            throw new IllegalStateException("Cannot send ping: WebSocket session is closed (id=" + id + ")");
-        }
         if (applicationData != null && applicationData.length > 125) {
             throw new IllegalArgumentException("Ping payload cannot exceed 125 bytes");
         }
-        byte[] frameBytes = WebSocketFrameWriter.createPingFrame(applicationData);
-        writeFrameUnderLock(frameBytes);
+        enqueue(WebSocketFrameWriter.createPingFrame(applicationData));
     }
 
     @Override
@@ -196,24 +160,23 @@ public class StandardWebSocketSession implements BedrockWebSocketSession {
     @Override
     public void close(int statusCode, String reason) {
         WebSocketCloseStatus.validateSendCode(statusCode);
-
-        if (closed.compareAndSet(false, true)) {
-            try {
-                byte[] closeFrame = WebSocketFrameWriter.createCloseFrame(statusCode, reason != null ? reason : "");
-                writeRaw(ByteBuffer.wrap(closeFrame));
-            } catch (Exception ignore) {
-                // If peer already reset the socket or closed channel, ignore write error
-            } finally {
-                if (registry != null) {
-                    registry.unregister(id);
-                }
-                try {
-                    if (channel.isOpen()) {
-                        channel.close();
-                    }
-                } catch (IOException ignore) {
-                }
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        byte[] closeFrame = WebSocketFrameWriter.createCloseFrame(statusCode, reason != null ? reason : "");
+        // The close frame must be the last thing the client receives: drop anything still queued
+        outbound.clear();
+        outbound.offer(closeFrame);
+        outbound.offer(POISON);
+        try {
+            writerFinished.await(CLOSE_FLUSH_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (registry != null) {
+                registry.unregister(id);
             }
+            closeChannelQuietly();
         }
     }
 
@@ -224,7 +187,9 @@ public class StandardWebSocketSession implements BedrockWebSocketSession {
             if (!channel.isOpen()) {
                 throw new IOException("Cannot write raw buffer: SocketChannel is closed");
             }
-            writeRawInternal(buffer);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
         } finally {
             writeLock.unlock();
         }
@@ -236,12 +201,7 @@ public class StandardWebSocketSession implements BedrockWebSocketSession {
         if (registry != null) {
             registry.unregister(id);
         }
-        try {
-            if (channel.isOpen()) {
-                channel.close();
-            }
-        } catch (IOException ignore) {
-        }
+        closeChannelQuietly();
     }
 
     @Override
@@ -268,24 +228,48 @@ public class StandardWebSocketSession implements BedrockWebSocketSession {
         return Collections.unmodifiableMap(attributes);
     }
 
-    private void writeFrameUnderLock(byte[] frameBytes) {
-        writeLock.lock();
-        try {
-            if (!isOpen()) {
-                throw new IllegalStateException("Session closed while waiting for write lock (id=" + id + ")");
-            }
-            writeRawInternal(ByteBuffer.wrap(frameBytes));
-        } catch (IOException e) {
+    /** Queues a frame for the writer thread without blocking on the network. */
+    private void enqueue(byte[] frame) {
+        if (!isOpen()) {
+            throw new IllegalStateException("Cannot send message: WebSocket session is closed (id=" + id + ")");
+        }
+        if (!outbound.offer(frame)) {
+            BedrockLogger.warn("WS-SESSION", "Client " + id + " is not reading fast enough (" + OUTBOUND_CAPACITY
+                    + " frames queued); closing it as a slow consumer.");
             markClosed();
-            throw new IllegalStateException("I/O error transmitting frame on session " + id + ": " + e.getMessage(), e);
-        } finally {
-            writeLock.unlock();
+            throw new IllegalStateException("Slow consumer: outbound queue is full (id=" + id + ")");
         }
     }
 
-    private void writeRawInternal(ByteBuffer buffer) throws IOException {
-        while (buffer.hasRemaining()) {
-            channel.write(buffer);
+    /** Drains the outbound queue to the socket until the poison pill or a write failure. */
+    private void writerLoop() {
+        try {
+            while (true) {
+                byte[] frame = outbound.take();
+                if (frame == POISON) {
+                    break;
+                }
+                try {
+                    writeRaw(ByteBuffer.wrap(frame));
+                } catch (IOException e) {
+                    markClosed();
+                    break;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            markClosed();
+        } finally {
+            writerFinished.countDown();
+        }
+    }
+
+    private void closeChannelQuietly() {
+        try {
+            if (channel.isOpen()) {
+                channel.close();
+            }
+        } catch (IOException ignore) {
         }
     }
 

@@ -26,7 +26,6 @@ public class Application {
         // 2. After Middleware: Intercepts before flushing to network
         app.after(ctx -> {
             ctx.setHeader("X-Powered-By", "Bedrock-Java-21");
-            ctx.setHeader("Access-Control-Allow-Origin", "*");
         });
 
         // 3. Simple programmatic route

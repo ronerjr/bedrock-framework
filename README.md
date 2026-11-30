@@ -40,7 +40,7 @@ Add the core dependency to your project's `pom.xml`:
 <dependency>
     <groupId>io.github.ronerjr</groupId>
     <artifactId>bedrock-core</artifactId>
-    <version>1.3.0</version>
+    <version>2.1.0</version>
 </dependency>
 ```
 
@@ -171,6 +171,57 @@ Content-type: application/json; charset=UTF-8
   "name": "Ada Lovelace",
   "level": "JVM Expert"
 }
+```
+
+---
+
+### 6. Network Exposure & Limits (Secure Defaults)
+Bedrock is secure by default. Each limit below can be changed explicitly:
+
+| Setting | Default | How to change |
+|---------|---------|---------------|
+| HTTP and WebSocket bind address | `127.0.0.1` (loopback only) | `BedrockApp.create("0.0.0.0", 8080)` to accept connections from the network |
+| Request body size | 1 MB (`Context.MAX_BODY_BYTES`); larger bodies get HTTP 413 | Change the constant, or handle `BedrockPayloadTooLargeException` yourself |
+| Malformed JSON or wrong value types | HTTP 400 with the reason, never a 500 | Automatic |
+| Error detail in HTTP 500 responses | Generic message; the cause is logged on the server | `app.exposeErrorDetails(true)` for local development only |
+| HTTP request / response time | 10 s to receive a request, 30 s to send a response (JDK HTTP server) | `-Dsun.net.httpserver.maxReqTime` / `maxRspTime` on the command line |
+| WebSocket simultaneous connections | 1024; extra clients get HTTP 503 | `app.enableWebSockets(8081, maxConnections, maxMessageBytes)` |
+| WebSocket message size | 1 MB, fragments included; larger messages close with status 1009 | Same call as above |
+| WebSocket handshake / idle timeout | 10 s to complete the upgrade; 5 min without inbound bytes | `app.getWebSocketServer().setTimeouts(handshake, idle)` |
+| WebSocket browser origins | Same host name as the endpoint (any port); anything else gets HTTP 403 | `app.getWebSocketServer().allowOrigins("https://app.example")` |
+| WebSocket slow consumers | A client more than 1024 frames behind is closed; broadcasts never wait for it | Built in |
+| Developer tools (`/bedrock/ui`, `/bedrock/api/routes`) | Enabled | `app.devTools(false)` returns 404 for both routes |
+
+Hiding fields from JSON: annotate a field with `@BedrockIgnore` to exclude it from both
+serialization and binding. Use it for password hashes and internal columns.
+
+```java
+public class Account {
+    public String username;
+    @BedrockIgnore
+    private String passwordHash;   // never returned, never bound from a request
+}
+```
+
+```java
+BedrockApp.create("0.0.0.0", 8080)    // reachable from other machines
+    .devTools(false)                  // hide the playground in production
+    .enableWebSockets(8081, 500, 64 * 1024)
+    .start();
+```
+
+---------|---------|---------------|
+| HTTP and WebSocket bind address | `127.0.0.1` (loopback only) | `BedrockApp.create("0.0.0.0", 8080)` to accept connections from the network |
+| Request body size | 1 MB (`Context.MAX_BODY_BYTES`); larger bodies get HTTP 413 | Change the constant, or handle `BedrockPayloadTooLargeException` yourself |
+| WebSocket simultaneous connections | 1024; extra clients get HTTP 503 | `app.enableWebSockets(8081, maxConnections, maxMessageBytes)` |
+| WebSocket message size | 1 MB, fragments included; larger messages close with status 1009 | Same call as above |
+| Developer tools (`/bedrock/ui`, `/bedrock/api/routes`) | Enabled | `app.devTools(false)` returns 404 for both routes |
+
+```java
+BedrockApp.create("0.0.0.0", 8080)    // reachable from other machines
+    .devTools(false)                  // hide the playground in production
+    .enableWebSockets(8081, 500, 64 * 1024)
+    .start();
 ```
 
 ---

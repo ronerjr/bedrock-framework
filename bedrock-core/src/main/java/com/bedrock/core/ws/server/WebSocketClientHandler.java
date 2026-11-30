@@ -14,8 +14,14 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -90,48 +96,226 @@ public class WebSocketClientHandler {
 
     private static final AtomicLong CLIENT_COUNTER = new AtomicLong(1);
     private static final int INITIAL_BUFFER_SIZE = 8192; // 8 KB
-    public static final int DEFAULT_MAX_PAYLOAD_SIZE = 1024 * 1024; // 1 MB default (RFC 6455 DoS protection)
+    /** Default maximum message payload: 1 MB, the RFC 6455 denial-of-service guard. */
+    public static final int DEFAULT_MAX_PAYLOAD_SIZE = BedrockWebSocketServer.DEFAULT_MAX_MESSAGE_BYTES;
+
+    /** Worst-case RFC 6455 frame header (2 bytes + 8-byte extended length + 4-byte mask key). */
+    private static final int MAX_FRAME_OVERHEAD = 14;
 
     private final Map<String, WebSocketEndpointBinding> routes;
     private final WebSocketSessionRegistry sessionRegistry;
-    private final int maxPayloadSize;
+    private final int maxConnections;
+    private final int maxMessageBytes;
+    private final int bufferLimit;
+    private final AtomicInteger activeConnections = new AtomicInteger();
+
+    /** Connections currently being served, watched for handshake and idle timeouts. */
+    private final Map<SocketChannel, ConnectionWatch> watched = new ConcurrentHashMap<>();
+    private volatile long handshakeTimeoutNanos = Duration.ofSeconds(10).toNanos();
+    private volatile long idleTimeoutNanos = Duration.ofMinutes(5).toNanos();
+    private volatile Set<String> allowedOrigins = Set.of();
+    private volatile boolean watchdogRunning;
+
+    /** Per-connection activity record used by the watchdog. */
+    private static final class ConnectionWatch {
+        final SocketChannel channel;
+        final long acceptedAt = System.nanoTime();
+        volatile long lastActivity = acceptedAt;
+        volatile boolean handshakeDone;
+
+        ConnectionWatch(SocketChannel channel) {
+            this.channel = channel;
+        }
+
+        void touch() {
+            lastActivity = System.nanoTime();
+        }
+    }
 
     /**
-     * Constructs a new {@code WebSocketClientHandler} with default max payload size (1 MB).
+     * Constructs a new {@code WebSocketClientHandler} with the default limits
+     * ({@link BedrockWebSocketServer#DEFAULT_MAX_CONNECTIONS}, {@link BedrockWebSocketServer#DEFAULT_MAX_MESSAGE_BYTES}).
      *
      * @param routes          Thread-safe route map of registered endpoints.
      * @param sessionRegistry Session registry tracking active connections.
      */
     public WebSocketClientHandler(Map<String, WebSocketEndpointBinding> routes,
                                   WebSocketSessionRegistry sessionRegistry) {
-        this(routes, sessionRegistry, DEFAULT_MAX_PAYLOAD_SIZE);
+        this(routes, sessionRegistry,
+                BedrockWebSocketServer.DEFAULT_MAX_CONNECTIONS,
+                BedrockWebSocketServer.DEFAULT_MAX_MESSAGE_BYTES);
     }
 
     /**
-     * Constructs a new {@code WebSocketClientHandler} with explicit max payload size.
+     * Constructs a handler with an explicit maximum payload size and the default connection limit.
      *
      * @param routes          Thread-safe route map of registered endpoints.
      * @param sessionRegistry Session registry tracking active connections.
-     * @param maxPayloadSize  Maximum allowed frame payload size in bytes.
+     * @param maxPayloadSize  Maximum allowed message payload in bytes.
      */
     public WebSocketClientHandler(Map<String, WebSocketEndpointBinding> routes,
                                   WebSocketSessionRegistry sessionRegistry,
                                   int maxPayloadSize) {
+        this(routes, sessionRegistry, BedrockWebSocketServer.DEFAULT_MAX_CONNECTIONS, maxPayloadSize);
+    }
+
+    /**
+     * Constructs a new {@code WebSocketClientHandler} with explicit resource limits.
+     *
+     * @param routes          Thread-safe route map of registered endpoints.
+     * @param sessionRegistry Session registry tracking active connections.
+     * @param maxConnections  Maximum simultaneous connections (including handshakes in progress).
+     * @param maxMessageBytes Maximum size of a single (or reassembled fragmented) message payload.
+     */
+    public WebSocketClientHandler(Map<String, WebSocketEndpointBinding> routes,
+                                  WebSocketSessionRegistry sessionRegistry,
+                                  int maxConnections,
+                                  int maxMessageBytes) {
+        if (maxConnections < 1) {
+            throw new IllegalArgumentException("maxConnections must be >= 1, was " + maxConnections);
+        }
+        if (maxMessageBytes < 1 || maxMessageBytes > WebSocketFrameParser.MAX_ALLOWED_PAYLOAD_SIZE) {
+            throw new IllegalArgumentException("maxMessageBytes must be between 1 and "
+                    + WebSocketFrameParser.MAX_ALLOWED_PAYLOAD_SIZE + ", was " + maxMessageBytes);
+        }
         this.routes = routes;
         this.sessionRegistry = sessionRegistry;
-        this.maxPayloadSize = maxPayloadSize > 0 ? maxPayloadSize : DEFAULT_MAX_PAYLOAD_SIZE;
+        this.maxConnections = maxConnections;
+        this.maxMessageBytes = maxMessageBytes;
+        this.bufferLimit = maxMessageBytes + MAX_FRAME_OVERHEAD;
     }
 
     /**
      * Spawns a dedicated Virtual Thread to service the accepted client connection.
+     * If the server is already at {@code maxConnections}, the connection is answered with
+     * HTTP 503 and closed instead, so memory use stays bounded under connection floods.
      *
      * @param clientChannel The newly accepted SocketChannel.
      */
     public void dispatch(SocketChannel clientChannel) {
+        if (activeConnections.incrementAndGet() > maxConnections) {
+            activeConnections.decrementAndGet();
+            rejectOverCapacity(clientChannel);
+            return;
+        }
         long clientId = CLIENT_COUNTER.getAndIncrement();
-        Thread.ofVirtual()
-                .name("ws-client-", clientId)
-                .start(() -> handleConnection(clientChannel, clientId));
+        watched.put(clientChannel, new ConnectionWatch(clientChannel));
+        try {
+            Thread.ofVirtual()
+                    .name("ws-client-", clientId)
+                    .start(() -> {
+                        try {
+                            handleConnection(clientChannel, clientId);
+                        } finally {
+                            watched.remove(clientChannel);
+                            activeConnections.decrementAndGet();
+                        }
+                    });
+        } catch (Throwable t) {
+            watched.remove(clientChannel);
+            activeConnections.decrementAndGet();
+            closeQuietly(clientChannel);
+            BedrockLogger.error("WS-SERVER", "Could not start connection thread: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Sets how long a client may take to complete the HTTP upgrade, and how long an open
+     * connection may stay silent before it is closed.
+     *
+     * @param handshake Maximum time from accept to a completed handshake.
+     * @param idle      Maximum time without any inbound bytes on an open connection.
+     */
+    public void setTimeouts(Duration handshake, Duration idle) {
+        if (handshake == null || handshake.isNegative() || handshake.isZero()
+                || idle == null || idle.isNegative() || idle.isZero()) {
+            throw new IllegalArgumentException("Timeouts must be positive durations");
+        }
+        this.handshakeTimeoutNanos = handshake.toNanos();
+        this.idleTimeoutNanos = idle.toNanos();
+    }
+
+    /**
+     * Sets the Origin values allowed to open connections in addition to same-host origins.
+     *
+     * @param origins Origins such as {@code https://app.example.com}; matched case-insensitively.
+     */
+    public void setAllowedOrigins(Set<String> origins) {
+        Set<String> normalized = new HashSet<>();
+        for (String o : origins) {
+            normalized.add(o.trim().toLowerCase(Locale.ROOT));
+        }
+        this.allowedOrigins = Set.copyOf(normalized);
+    }
+
+    /**
+     * Starts the watchdog that closes connections which exceed the handshake or idle timeout.
+     * {@link #stopWatchdog()} ends it.
+     */
+    public void startWatchdog() {
+        if (watchdogRunning) {
+            return;
+        }
+        watchdogRunning = true;
+        Thread.ofVirtual().name("ws-watchdog").start(() -> {
+            while (watchdogRunning) {
+                try {
+                    Thread.sleep(Duration.ofMillis(250));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                sweepTimeouts();
+            }
+        });
+    }
+
+    /** Stops the watchdog started by {@link #startWatchdog()}. */
+    public void stopWatchdog() {
+        watchdogRunning = false;
+    }
+
+    private void sweepTimeouts() {
+        long now = System.nanoTime();
+        for (ConnectionWatch w : watched.values()) {
+            boolean open = w.handshakeDone;
+            long reference = open ? w.lastActivity : w.acceptedAt;
+            long limit = open ? idleTimeoutNanos : handshakeTimeoutNanos;
+            if (now - reference > limit && w.channel.isOpen()) {
+                BedrockLogger.warn("WS-SERVER", open
+                        ? "Closing idle WebSocket connection (no traffic within the idle timeout)."
+                        : "Closing connection that did not complete the handshake in time.");
+                closeQuietly(w.channel);
+            }
+        }
+    }
+
+    /** Number of connections currently being served (handshake or open). */
+    public int getActiveConnections() {
+        return activeConnections.get();
+    }
+
+    private void rejectOverCapacity(SocketChannel channel) {
+        BedrockLogger.warn("WS-SERVER", "Connection limit reached (" + maxConnections + "); rejecting client.");
+        byte[] response = ("HTTP/1.1 503 Service Unavailable\r\n"
+                + "Connection: close\r\n"
+                + "Content-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+        try {
+            channel.write(ByteBuffer.wrap(response));
+        } catch (IOException ignore) {
+            // Client already gone; nothing to report.
+        } finally {
+            closeQuietly(channel);
+        }
+    }
+
+    private static void closeQuietly(SocketChannel channel) {
+        try {
+            if (channel.isOpen()) {
+                channel.close();
+            }
+        } catch (IOException ignore) {
+        }
     }
 
     /**
@@ -154,9 +338,19 @@ public class WebSocketClientHandler {
                     channel.close();
                     return;
                 }
+                ConnectionWatch watch = watched.get(channel);
+                if (watch != null) {
+                    watch.touch();
+                }
 
                 buffer.flip();
-                handshakeResult = WebSocketHandshake.parse(buffer);
+                try {
+                    handshakeResult = WebSocketHandshake.parse(buffer);
+                } catch (WebSocketException malformed) {
+                    // Oversized or otherwise invalid header block: answer 400 instead of dropping silently
+                    writeAndClose(channel, WebSocketHandshake.createResponse400(malformed.getMessage()));
+                    return;
+                }
 
                 if (handshakeResult != null) {
                     // Complete HTTP header parsed. buffer.position() was advanced past header.
@@ -204,6 +398,14 @@ public class WebSocketClientHandler {
                 return;
             }
 
+            // Browsers always send Origin on WebSocket handshakes: reject cross-site pages
+            String origin = handshakeResult.headers().get("Origin");
+            if (origin != null && !isOriginAllowed(origin, handshakeResult.headers().get("Host"))) {
+                BedrockLogger.warn("WS-SERVER", "Rejected WebSocket handshake from origin '" + origin + "'.");
+                writeAndClose(channel, WebSocketHandshake.createResponse403("Origin not allowed"));
+                return;
+            }
+
             // -----------------------------------------------------------------
             // Subprotocol Negotiation
             // -----------------------------------------------------------------
@@ -213,20 +415,28 @@ public class WebSocketClientHandler {
             // -----------------------------------------------------------------
             // Upgrade Negotiated: Send HTTP 101 Switching Protocols
             // -----------------------------------------------------------------
-            byte[] responseBytes;
-            if (negotiatedSubprotocol != null) {
-                responseBytes = WebSocketHandshake.createHandshakeResponse(handshakeResult.acceptKey(), negotiatedSubprotocol);
-            } else {
-                responseBytes = handshakeResult.responseBytes();
-            }
-            writeFully(channel, ByteBuffer.wrap(responseBytes));
+            byte[] responseBytes = negotiatedSubprotocol != null
+                    ? WebSocketHandshake.createHandshakeResponse(handshakeResult.acceptKey(), negotiatedSubprotocol)
+                    : handshakeResult.responseBytes();
 
-            // Construct and register session with query params and subprotocol
+            // Register before answering 101, so a client that has seen the upgrade can
+            // already find its session in the registry. Query params and subprotocol travel with it.
             StandardWebSocketSession session = new StandardWebSocketSession(
                     sessionId, channel, path, sessionRegistry,
                     handshakeResult.queryParams(), negotiatedSubprotocol
             );
             sessionRegistry.register(session);
+            try {
+                writeFully(channel, ByteBuffer.wrap(responseBytes));
+            } catch (IOException e) {
+                sessionRegistry.unregister(sessionId);
+                throw e;
+            }
+            ConnectionWatch handshakeWatch = watched.get(channel);
+            if (handshakeWatch != null) {
+                handshakeWatch.handshakeDone = true;
+                handshakeWatch.touch();
+            }
 
             // Invoke @OnOpen
             try {
@@ -243,7 +453,7 @@ public class WebSocketClientHandler {
             // -----------------------------------------------------------------
             // Compact any remaining unparsed bytes (e.g. pipelined frames) to buffer start
             buffer.compact();
-            runFrameLoop(channel, buffer, session, binding);
+            runFrameLoop(channel, buffer, session, binding, handshakeWatch);
 
         } catch (IOException e) {
             // Early I/O failure before or during upgrade
@@ -267,7 +477,8 @@ public class WebSocketClientHandler {
     private void runFrameLoop(SocketChannel channel,
                               ByteBuffer buffer,
                               StandardWebSocketSession session,
-                              WebSocketEndpointBinding binding) {
+                              WebSocketEndpointBinding binding,
+                              ConnectionWatch watch) {
         ByteArrayOutputStream fragmentBuffer = new ByteArrayOutputStream();
         WebSocketOpcode[] currentFragmentOpcode = new WebSocketOpcode[1];
 
@@ -277,14 +488,23 @@ public class WebSocketClientHandler {
             WebSocketFrame frame = null;
 
             try {
-                frame = WebSocketFrameParser.parse(buffer, true, maxPayloadSize);
+                frame = WebSocketFrameParser.parse(buffer, true, maxMessageBytes);
             } catch (WebSocketException protocolEx) {
                 handleProtocolException(channel, session, binding, protocolEx);
                 return;
             }
 
             if (frame != null) {
-                // A complete frame was parsed
+                // A complete frame was parsed. Enforce the message limit on the declared payload:
+                // the read buffer can hold a little more than maxMessageBytes, so a frame just over
+                // the limit would otherwise slip through.
+                if (frame.getPayload().length > maxMessageBytes) {
+                    buffer.compact();
+                    handleProtocolException(channel, session, binding,
+                            new WebSocketException(WebSocketCloseStatus.MESSAGE_TOO_BIG_CODE,
+                                    "Message exceeds maximum allowed size of " + maxMessageBytes + " bytes"));
+                    return;
+                }
                 buffer.compact();
 
                 boolean shouldContinue = dispatchFrame(channel, session, binding, frame, fragmentBuffer, currentFragmentOpcode);
@@ -300,12 +520,12 @@ public class WebSocketClientHandler {
 
             // Resize buffer if full but still unable to parse a complete frame
             if (!buffer.hasRemaining()) {
-                if (buffer.capacity() >= maxPayloadSize) {
+                if (buffer.capacity() >= bufferLimit) {
                     handleProtocolException(channel, session, binding,
                             new WebSocketException(WebSocketCloseStatus.MESSAGE_TOO_BIG_CODE, "Frame exceeds max payload size"));
                     return;
                 }
-                int newCap = Math.min(buffer.capacity() * 2, maxPayloadSize);
+                int newCap = Math.min(buffer.capacity() * 2, bufferLimit);
                 ByteBuffer larger = ByteBuffer.allocate(newCap);
                 buffer.flip();
                 larger.put(buffer);
@@ -319,6 +539,9 @@ public class WebSocketClientHandler {
             } catch (IOException e) {
                 handleAbnormalClosure(session, binding, e);
                 return;
+            }
+            if (bytesRead > 0 && watch != null) {
+                watch.touch();
             }
 
             if (bytesRead == -1) {
@@ -378,12 +601,12 @@ public class WebSocketClientHandler {
                     return false;
                 }
                 byte[] p = frame.getPayload();
-                fragmentBuffer.write(p, 0, p.length);
-                if (fragmentBuffer.size() > maxPayloadSize) {
+                if ((long) fragmentBuffer.size() + p.length > maxMessageBytes) {
                     handleProtocolException(channel, session, binding,
                             new WebSocketException(WebSocketCloseStatus.MESSAGE_TOO_BIG_CODE, "Fragmented message exceeds maximum allowed payload size"));
                     return false;
                 }
+                fragmentBuffer.write(p, 0, p.length);
 
                 if (frame.isFin()) {
                     WebSocketOpcode orig = currentFragmentOpcode[0];
@@ -546,6 +769,40 @@ public class WebSocketClientHandler {
             session.close();
         } catch (Exception ignore) {
         }
+    }
+
+    /**
+     * Same-origin policy for browsers: an Origin is accepted when it is explicitly allowed, or
+     * when its host name equals the host the client used to reach this server (port ignored).
+     * Non-browser clients send no Origin header and are not affected.
+     */
+    private boolean isOriginAllowed(String origin, String requestHost) {
+        String normalized = origin.trim().toLowerCase(Locale.ROOT);
+        if (allowedOrigins.contains(normalized)) {
+            return true;
+        }
+        int scheme = normalized.indexOf("://");
+        if (scheme < 0 || requestHost == null) {
+            return false;
+        }
+        String originHost = hostOf(normalized.substring(scheme + 3));
+        return !originHost.isEmpty()
+                && originHost.equals(hostOf(requestHost.trim().toLowerCase(Locale.ROOT)));
+    }
+
+    /** Strips any path and any port from a "host[:port][/path]" fragment. */
+    private static String hostOf(String hostPort) {
+        String h = hostPort;
+        int slash = h.indexOf('/');
+        if (slash >= 0) {
+            h = h.substring(0, slash);
+        }
+        if (h.startsWith("[")) {
+            int close = h.indexOf(']');
+            return close >= 0 ? h.substring(0, close + 1) : h;
+        }
+        int colon = h.lastIndexOf(':');
+        return colon >= 0 ? h.substring(0, colon) : h;
     }
 
     private static void writeFully(SocketChannel channel, ByteBuffer buffer) throws IOException {

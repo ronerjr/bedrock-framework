@@ -1,6 +1,7 @@
 package com.bedrock.core;
 
 import com.bedrock.exception.BedrockException;
+import com.bedrock.exception.BedrockValidationException;
 
 import java.lang.reflect.*;
 import java.util.*;
@@ -37,67 +38,106 @@ public final class BedrockJson {
     /**
      * Serializes any Java object (Record, POJO, Map, List, Primitive) to a JSON string.
      */
+    /** Maximum nesting depth when serializing; deeper graphs are almost always cycles. */
+    private static final int MAX_SERIALIZATION_DEPTH = 128;
+
+    /**
+     * Serializes a value to JSON text.
+     *
+     * <p>Fields annotated with {@link BedrockIgnore} are skipped. Non-finite floating point
+     * values are written as {@code null}, because JSON has no representation for them.</p>
+     *
+     * @param obj The value to serialize.
+     * @return The JSON text.
+     */
     public static String toJson(Object obj) {
-        if (obj == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        writeJson(sb, obj, 0);
+        return sb.toString();
+    }
 
+    private static void writeJson(StringBuilder sb, Object obj, int depth) {
+        if (depth > MAX_SERIALIZATION_DEPTH) {
+            throw new BedrockException(
+                "Cannot serialize an object graph deeper than " + MAX_SERIALIZATION_DEPTH + " levels (cyclic reference?).",
+                "Return DTOs or records without circular references."
+            );
+        }
+        if (obj == null) {
+            sb.append("null");
+            return;
+        }
         if (obj instanceof String str) {
-            return "\"" + escapeJsonString(str) + "\"";
+            sb.append('"').append(escapeJsonString(str)).append('"');
+            return;
         }
-
         if (obj instanceof Character ch) {
-            return "\"" + escapeJsonString(ch.toString()) + "\"";
+            sb.append('"').append(escapeJsonString(ch.toString())).append('"');
+            return;
         }
-
+        if (obj instanceof Double d && (d.isNaN() || d.isInfinite())) {
+            sb.append("null");
+            return;
+        }
+        if (obj instanceof Float f && (f.isNaN() || f.isInfinite())) {
+            sb.append("null");
+            return;
+        }
         if (obj instanceof Number || obj instanceof Boolean) {
-            return obj.toString();
+            sb.append(obj);
+            return;
         }
-
         if (obj instanceof Map<?, ?> map) {
-            StringBuilder sb = new StringBuilder("{");
+            sb.append('{');
             boolean first = true;
             for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (!first) sb.append(",");
-                sb.append("\"").append(escapeJsonString(String.valueOf(entry.getKey()))).append("\":");
-                sb.append(toJson(entry.getValue()));
+                if (!first) sb.append(',');
                 first = false;
+                sb.append('"').append(escapeJsonString(String.valueOf(entry.getKey()))).append("\":");
+                writeJson(sb, entry.getValue(), depth + 1);
             }
-            return sb.append("}").toString();
+            sb.append('}');
+            return;
         }
-
         if (obj instanceof Iterable<?> iter) {
-            StringBuilder sb = new StringBuilder("[");
+            sb.append('[');
             boolean first = true;
             for (Object item : iter) {
-                if (!first) sb.append(",");
-                sb.append(toJson(item));
+                if (!first) sb.append(',');
                 first = false;
+                writeJson(sb, item, depth + 1);
             }
-            return sb.append("]").toString();
+            sb.append(']');
+            return;
         }
-
         if (obj.getClass().isArray()) {
-            StringBuilder sb = new StringBuilder("[");
+            sb.append('[');
             int length = Array.getLength(obj);
             for (int i = 0; i < length; i++) {
-                if (i > 0) sb.append(",");
-                sb.append(toJson(Array.get(obj, i)));
+                if (i > 0) sb.append(',');
+                writeJson(sb, Array.get(obj, i), depth + 1);
             }
-            return sb.append("]").toString();
+            sb.append(']');
+            return;
         }
-
         Class<?> clazz = obj.getClass();
-
-        // 🚀 Native support for Java 21 Records
         if (clazz.isRecord()) {
-            StringBuilder sb = new StringBuilder("{");
+            sb.append('{');
             boolean first = true;
             for (RecordComponent component : clazz.getRecordComponents()) {
-                if (!first) sb.append(",");
+                if (isIgnored(clazz, component.getName())) {
+                    continue;
+                }
+                if (!first) sb.append(',');
+                first = false;
                 try {
                     Method accessor = component.getAccessor();
                     accessor.setAccessible(true);
                     Object val = accessor.invoke(obj);
-                    sb.append("\"").append(component.getName()).append("\":").append(toJson(val));
+                    sb.append('"').append(component.getName()).append("\":");
+                    writeJson(sb, val, depth + 1);
+                } catch (BedrockException nested) {
+                    throw nested;
                 } catch (Exception e) {
                     throw new BedrockException(
                         "Failed to serialize Record '" + clazz.getSimpleName() + "' component '" + component.getName() + "'.",
@@ -105,23 +145,26 @@ public final class BedrockJson {
                         e
                     );
                 }
-                first = false;
             }
-            return sb.append("}").toString();
+            sb.append('}');
+            return;
         }
-
-        // Support for classic POJOs (regular classes)
-        StringBuilder sb = new StringBuilder("{");
+        sb.append('{');
         boolean first = true;
         for (Field field : clazz.getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers()) || Modifier.isTransient(field.getModifiers())) {
+            if (Modifier.isStatic(field.getModifiers()) || Modifier.isTransient(field.getModifiers())
+                    || field.isAnnotationPresent(BedrockIgnore.class)) {
                 continue;
             }
-            field.setAccessible(true);
-            if (!first) sb.append(",");
+            if (!first) sb.append(',');
+            first = false;
             try {
+                field.setAccessible(true);
                 Object val = field.get(obj);
-                sb.append("\"").append(field.getName()).append("\":").append(toJson(val));
+                sb.append('"').append(field.getName()).append("\":");
+                writeJson(sb, val, depth + 1);
+            } catch (BedrockException nested) {
+                throw nested;
             } catch (Exception e) {
                 throw new BedrockException(
                     "Failed to serialize POJO '" + clazz.getSimpleName() + "' field '" + field.getName() + "'.",
@@ -129,9 +172,30 @@ public final class BedrockJson {
                     e
                 );
             }
-            first = false;
         }
-        return sb.append("}").toString();
+        sb.append('}');
+    }
+
+    /** True when the named field (or record component) of {@code clazz} carries {@link BedrockIgnore}. */
+    private static boolean isIgnored(Class<?> clazz, String fieldName) {
+        try {
+            return clazz.getDeclaredField(fieldName).isAnnotationPresent(BedrockIgnore.class);
+        } catch (NoSuchFieldException e) {
+            return false;
+        }
+    }
+
+    /** Java default for a type, used for fields that are not bound from JSON. */
+    private static Object defaultValue(Class<?> type) {
+        if (!type.isPrimitive()) return null;
+        if (type == boolean.class) return false;
+        if (type == char.class) return '\0';
+        if (type == byte.class) return (byte) 0;
+        if (type == short.class) return (short) 0;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == float.class) return 0f;
+        return 0d;
     }
 
     private static String escapeJsonString(String raw) {
@@ -176,6 +240,35 @@ public final class BedrockJson {
         return (T) mapNodeToObject(parsedNode, targetClass);
     }
 
+    /**
+     * Builds the exception for any problem caused by the client's JSON (syntax errors,
+     * wrong value types, malformed numbers). It is a {@link BedrockValidationException},
+     * so an unhandled one becomes HTTP 400 instead of 500.
+     */
+    private static BedrockValidationException malformed(String reason, String action) {
+        return new BedrockValidationException("body", null, reason, action);
+    }
+
+    /** Returns the JSON node as a Number, or fails with a 400-class validation error. */
+    private static Number number(Object node, Class<?> targetClass) {
+        if (node instanceof Number n) {
+            return n;
+        }
+        throw malformed(
+            "Expected a JSON number for '" + targetClass.getSimpleName() + "' but got " + describe(node) + ".",
+            "Send a numeric JSON value (e.g. 42) for this field."
+        );
+    }
+
+    private static String describe(Object node) {
+        if (node == null) return "null";
+        if (node instanceof String) return "a string";
+        if (node instanceof Boolean) return "a boolean";
+        if (node instanceof List<?>) return "an array";
+        if (node instanceof Map<?, ?>) return "an object";
+        return node.getClass().getSimpleName();
+    }
+
     @SuppressWarnings("unchecked")
     private static Object mapNodeToObject(Object node, Class<?> targetClass) {
         return mapNodeToObject(node, targetClass, targetClass);
@@ -196,16 +289,16 @@ public final class BedrockJson {
             return String.valueOf(node);
         }
         if (targetClass.equals(int.class) || targetClass.equals(Integer.class)) {
-            return ((Number) node).intValue();
+            return number(node, targetClass).intValue();
         }
         if (targetClass.equals(long.class) || targetClass.equals(Long.class)) {
-            return ((Number) node).longValue();
+            return number(node, targetClass).longValue();
         }
         if (targetClass.equals(double.class) || targetClass.equals(Double.class)) {
-            return ((Number) node).doubleValue();
+            return number(node, targetClass).doubleValue();
         }
         if (targetClass.equals(float.class) || targetClass.equals(Float.class)) {
-            return ((Number) node).floatValue();
+            return number(node, targetClass).floatValue();
         }
         if (targetClass.equals(boolean.class) || targetClass.equals(Boolean.class)) {
             if (node instanceof Boolean b) return b;
@@ -233,7 +326,7 @@ public final class BedrockJson {
         // 🚀 Java 21 Record Deserialization via Canonical Constructor
         if (targetClass.isRecord()) {
             if (!(node instanceof Map<?, ?> map)) {
-                throw new BedrockException(
+                throw malformed(
                     "Cannot map JSON node of type " + node.getClass().getSimpleName() + " to Record " + targetClass.getSimpleName(),
                     "Ensure JSON payload matches the Record object format (e.g., { ... })."
                 );
@@ -245,6 +338,10 @@ public final class BedrockJson {
             for (int i = 0; i < components.length; i++) {
                 RecordComponent comp = components[i];
                 paramTypes[i] = comp.getType();
+                if (isIgnored(targetClass, comp.getName())) {
+                    args[i] = defaultValue(comp.getType());
+                    continue;
+                }
                 Object rawVal = map.get(comp.getName());
                 args[i] = mapNodeToObject(rawVal, comp.getType(), comp.getGenericType());
             }
@@ -270,7 +367,8 @@ public final class BedrockJson {
                 Object instance = noArgConstructor.newInstance();
 
                 for (Field field : targetClass.getDeclaredFields()) {
-                    if (Modifier.isStatic(field.getModifiers()) || Modifier.isTransient(field.getModifiers())) {
+                    if (Modifier.isStatic(field.getModifiers()) || Modifier.isTransient(field.getModifiers())
+                            || field.isAnnotationPresent(BedrockIgnore.class)) {
                         continue;
                     }
                     if (map.containsKey(field.getName())) {
@@ -314,7 +412,7 @@ public final class BedrockJson {
             Object result = parseValue();
             skipWhitespace();
             if (pos < src.length()) {
-                throw new BedrockException(
+                throw malformed(
                     "Malformed JSON: unexpected characters trailing after JSON payload at position " + pos,
                     "Verify your JSON payload syntax."
                 );
@@ -325,7 +423,7 @@ public final class BedrockJson {
         private Object parseValue() {
             skipWhitespace();
             if (pos >= src.length()) {
-                throw new BedrockException("Malformed JSON: unexpected end of input", "Check if JSON payload is complete.");
+                throw malformed("Malformed JSON: unexpected end of input", "Check if JSON payload is complete.");
             }
             char c = src.charAt(pos);
             if (c == '{') return parseObject();
@@ -335,7 +433,7 @@ public final class BedrockJson {
             if (c == 'n') return parseNull();
             if (c == '-' || (c >= '0' && c <= '9')) return parseNumber();
 
-            throw new BedrockException(
+            throw malformed(
                 "Malformed JSON: unexpected character '" + c + "' at position " + pos,
                 "Check JSON syntax."
             );
@@ -344,7 +442,7 @@ public final class BedrockJson {
         private Map<String, Object> parseObject() {
             depth++;
             if (depth > MAX_NESTING_DEPTH) {
-                throw new BedrockException(
+                throw malformed(
                     "Malformed JSON: nesting depth exceeds maximum of " + MAX_NESTING_DEPTH,
                     "Reduce JSON nesting or increase MAX_NESTING_DEPTH if necessary."
                 );
@@ -377,7 +475,7 @@ public final class BedrockJson {
                 } else if (next == ',') {
                     consume(',');
                 } else {
-                    throw new BedrockException(
+                    throw malformed(
                         "Malformed JSON: expected ',' or '}' inside object at position " + pos + " but found '" + next + "'",
                         "Ensure JSON object fields are comma-separated."
                     );
@@ -389,7 +487,7 @@ public final class BedrockJson {
         private List<Object> parseArray() {
             depth++;
             if (depth > MAX_NESTING_DEPTH) {
-                throw new BedrockException(
+                throw malformed(
                     "Malformed JSON: nesting depth exceeds maximum of " + MAX_NESTING_DEPTH,
                     "Reduce JSON nesting or increase MAX_NESTING_DEPTH if necessary."
                 );
@@ -417,7 +515,7 @@ public final class BedrockJson {
                 } else if (next == ',') {
                     consume(',');
                 } else {
-                    throw new BedrockException(
+                    throw malformed(
                         "Malformed JSON: expected ',' or ']' inside array at position " + pos + " but found '" + next + "'",
                         "Ensure array elements are comma-separated."
                     );
@@ -436,7 +534,7 @@ public final class BedrockJson {
                 }
                 if (c == '\\') {
                     if (pos >= src.length()) {
-                        throw new BedrockException("Malformed JSON: unfinished escape sequence", "Check escaping in string.");
+                        throw malformed("Malformed JSON: unfinished escape sequence", "Check escaping in string.");
                     }
                     char esc = src.charAt(pos++);
                     switch (esc) {
@@ -450,40 +548,62 @@ public final class BedrockJson {
                         case 't' -> sb.append('\t');
                         case 'u' -> {
                             if (pos + 4 > src.length()) {
-                                throw new BedrockException("Malformed JSON: invalid unicode escape", "Check unicode values.");
+                                throw malformed("Malformed JSON: invalid unicode escape", "Check unicode values.");
                             }
                             String hex = src.substring(pos, pos + 4);
                             try {
                                 sb.append((char) Integer.parseInt(hex, 16));
                             } catch (NumberFormatException e) {
-                                throw new BedrockException(
+                                throw malformed(
                                     "Malformed JSON: invalid hex value in unicode escape: \\u" + hex,
                                     "Ensure unicode escapes use valid hexadecimal (0-9, a-f, A-F)."
                                 );
                             }
                             pos += 4;
                         }
-                        default -> sb.append(esc);
+                        default -> throw malformed(
+                            "Malformed JSON: invalid escape sequence '\\" + esc + "' at position " + (pos - 1) + ".",
+                            "Use one of the JSON escapes: \\\" \\\\ \\/ \\b \\f \\n \\r \\t \\uXXXX.");
                     }
                 } else {
+                    if (c < 0x20) {
+                        throw malformed(
+                            "Malformed JSON: unescaped control character (code " + (int) c + ") inside a string at position " + (pos - 1) + ".",
+                            "Escape control characters, for example \\n for a newline.");
+                    }
                     sb.append(c);
                 }
             }
-            throw new BedrockException("Malformed JSON: unclosed string literal", "Ensure all JSON strings are closed with \".");
+            throw malformed("Malformed JSON: unclosed string literal", "Ensure all JSON strings are closed with \".");
         }
 
         private Number parseNumber() {
             int start = pos;
             if (peek() == '-') pos++;
-            while (pos < src.length() && Character.isDigit(src.charAt(pos))) {
+            int intStart = pos;
+            while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
                 pos++;
+            }
+            // RFC 8259: no leading zeros ("0" alone is fine, "01" is not), and at least one digit
+            if (pos == intStart) {
+                throw malformed("Malformed JSON number at position " + start + ": digits expected.",
+                        "Check the numeric syntax of your JSON payload.");
+            }
+            if (src.charAt(intStart) == '0' && pos - intStart > 1) {
+                throw malformed("Malformed JSON number '" + src.substring(start, pos) + "': leading zeros are not allowed.",
+                        "Remove leading zeros from numeric values.");
             }
             boolean isDecimal = false;
             if (pos < src.length() && src.charAt(pos) == '.') {
                 isDecimal = true;
                 pos++;
-                while (pos < src.length() && Character.isDigit(src.charAt(pos))) {
+                int fracStart = pos;
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
                     pos++;
+                }
+                if (pos == fracStart) {
+                    throw malformed("Malformed JSON number '" + src.substring(start, pos) + "': digits expected after '.'.",
+                            "Check the numeric syntax of your JSON payload.");
                 }
             }
             if (pos < src.length() && (src.charAt(pos) == 'e' || src.charAt(pos) == 'E')) {
@@ -492,20 +612,34 @@ public final class BedrockJson {
                 if (pos < src.length() && (src.charAt(pos) == '+' || src.charAt(pos) == '-')) {
                     pos++;
                 }
-                while (pos < src.length() && Character.isDigit(src.charAt(pos))) {
+                int expStart = pos;
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
                     pos++;
+                }
+                if (pos == expStart) {
+                    throw malformed("Malformed JSON number '" + src.substring(start, pos) + "': exponent digits expected.",
+                            "Check the numeric syntax of your JSON payload.");
                 }
             }
             String numStr = src.substring(start, pos);
-            if (isDecimal) {
-                return Double.parseDouble(numStr);
-            }
             try {
-                return Long.parseLong(numStr);
+                if (isDecimal) {
+                    return Double.parseDouble(numStr);
+                }
+                try {
+                    return Long.parseLong(numStr);
+                } catch (NumberFormatException e) {
+                    // Fallback to Double for numbers beyond Long range (precision loss)
+                    return Double.parseDouble(numStr);
+                }
             } catch (NumberFormatException e) {
-                // Fallback to Double for numbers beyond Long range (precision loss)
-                return Double.parseDouble(numStr);
+                throw malformed("Malformed JSON number '" + numStr + "' at position " + start + ".",
+                        "Check the numeric syntax of your JSON payload.");
             }
+        }
+
+        private static boolean isAsciiDigit(char c) {
+            return c >= '0' && c <= '9';
         }
 
         private Boolean parseBoolean() {
@@ -517,7 +651,7 @@ public final class BedrockJson {
                 pos += 5;
                 return Boolean.FALSE;
             }
-            throw new BedrockException("Malformed JSON: invalid boolean literal at position " + pos, "Use 'true' or 'false'.");
+            throw malformed("Malformed JSON: invalid boolean literal at position " + pos, "Use 'true' or 'false'.");
         }
 
         private Object parseNull() {
@@ -525,7 +659,7 @@ public final class BedrockJson {
                 pos += 4;
                 return null;
             }
-            throw new BedrockException("Malformed JSON: invalid null literal at position " + pos, "Use 'null'.");
+            throw malformed("Malformed JSON: invalid null literal at position " + pos, "Use 'null'.");
         }
 
         private void skipWhitespace() {
@@ -541,7 +675,7 @@ public final class BedrockJson {
 
         private void consume(char expected) {
             if (pos >= src.length() || src.charAt(pos) != expected) {
-                throw new BedrockException(
+                throw malformed(
                     "Malformed JSON: expected '" + expected + "' at position " + pos + " but found '" + (pos < src.length() ? src.charAt(pos) : "EOF") + "'",
                     "Check JSON structure."
                 );

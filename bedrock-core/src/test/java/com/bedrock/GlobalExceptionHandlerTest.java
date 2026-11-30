@@ -139,6 +139,22 @@ class GlobalExceptionHandlerTest {
         assertEquals("https://bedrock.dev/errors/internal-server-error", body.get("type"));
         assertEquals("Internal Server Error", body.get("title"));
         assertEquals(500, body.get("status"));
+        // Internal messages are hidden from clients by default
+        assertEquals("An unexpected error occurred.", body.get("detail"));
+    }
+
+    @Test
+    void shouldExposeInternalMessageOnlyWhenExplicitlyEnabled() throws Exception {
+        BedrockApp app = BedrockApp.create(8080).exposeErrorDetails(true);
+
+        HttpExchange exchange = mock(HttpExchange.class);
+        when(exchange.getRequestURI()).thenReturn(new URI("/test"));
+        Context ctx = new Context(exchange, new HashMap<>());
+
+        app.handleException(ctx, new NullPointerException("Simulated unexpected null pointer"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) ctx.getResponseBody();
         assertEquals("Simulated unexpected null pointer", body.get("detail"));
     }
 }

@@ -539,6 +539,18 @@ public final class WebSocketHandshake {
         return resp.getBytes(StandardCharsets.US_ASCII);
     }
 
+    public static byte[] createResponse403(String reason) {
+        String body = reason != null ? reason : "Forbidden";
+        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+        String resp = "HTTP/1.1 403 Forbidden" + CRLF +
+                "Content-Type: text/plain; charset=utf-8" + CRLF +
+                "Content-Length: " + bodyBytes.length + CRLF +
+                "Connection: close" + CRLF +
+                CRLF +
+                body;
+        return resp.getBytes(StandardCharsets.US_ASCII);
+    }
+
     public static byte[] createResponse404(String path) {
         String body = "WebSocket Endpoint Not Found: " + path;
         byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);

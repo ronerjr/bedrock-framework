@@ -457,6 +457,8 @@ public class ChatWebSocketAdversarialTest {
         ChatWebSocket chatWebSocket = new ChatWebSocket();
 
         MockSession healthy1 = new MockSession("healthy-1");
+        // Fails only on the alert broadcast, so it stays registered through open/join
+        // and is evicted by the broadcast under test (not by its own welcome message).
         MockSession faulty = new MockSession("faulty-2") {
             private boolean fail = false;
             @Override

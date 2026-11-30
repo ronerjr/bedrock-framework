@@ -136,9 +136,12 @@ public class ChatWebSocketM4ChallengerTest {
                     assertEquals(200, r.statusCode());
 
                     wsClient.webSocket().sendText("[Coexist] Ping #" + i, true).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                    String received = wsClient.messages().poll(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                    assertNotNull(received);
-                    assertTrue(received.contains("Ping #" + i));
+                    // Skip unrelated server messages (e.g. the join announcement) until the echo arrives
+                    String received;
+                    do {
+                        received = wsClient.messages().poll(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                        assertNotNull(received, "Echo for ping #" + i + " never arrived");
+                    } while (!received.contains("Ping #" + i));
                 }
             } finally {
                 wsClient.close();
