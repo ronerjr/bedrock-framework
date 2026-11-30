@@ -1,5 +1,6 @@
 package com.bedrock.core;
 
+import com.bedrock.testsupport.Waits;
 import com.bedrock.core.ws.annotation.BedrockSocket;
 import com.bedrock.core.ws.annotation.OnClose;
 import com.bedrock.core.ws.annotation.OnError;
@@ -389,10 +390,9 @@ public class BedrockAppCoexistenceAndFailureModesAdversarialTest {
             // Trigger error inside @OnMessage which then triggers error inside @OnError
             ws.sendText("TRIGGER_DOUBLE_FAULT", true).get(5, TimeUnit.SECONDS);
 
-            // Wait briefly to allow Virtual Thread to process
-            Thread.sleep(200);
-
             ErrorThrowsExceptionSocket socket = app.getContainer().getBean(ErrorThrowsExceptionSocket.class);
+            // The fault is handled on a virtual thread: wait for it instead of sleeping
+            Waits.eventually(() -> socket.errorMethodEntered.get(), "@OnError was never entered");
             assertTrue(socket.errorMethodEntered.get(), "@OnError method must have been entered");
 
             // Server must still be running healthy

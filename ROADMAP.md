@@ -92,8 +92,10 @@ Nossa trilha é desenhada para acompanhar a curva real de aprendizado de um dese
 - **Pool JDBC opcional:** `BedrockJdbc.pooled(...)` implementa um pool limitado em ~100 linhas. O padrão `BedrockJdbc.of(...)` continua abrindo uma conexão por operação, para que o ciclo de vida fique visível.
   - *Conceito Ensinado:* Semáforos, reuso de conexões por `Proxy` e validação antes de reutilizar.
 
-### 🔜 Pendências
-- **Testes:** alguns testes ainda usam `Thread.sleep`, e os testes do exemplo gravam `bedrock.db` no diretório de execução.
+### ✅ Higiene de testes (concluído)
+- Nenhum teste usa `Thread.sleep` com tempo fixo: as esperas são limitadas por prazo (`Waits.eventually`) e falham com mensagem clara.
+- Os testes do exemplo usam um banco SQLite temporário; `bedrock.db` não é mais criado durante os testes.
+  - *Conceito Ensinado:* Testes assíncronos devem esperar por um estado, não por um tempo, e testes não devem tocar dados do desenvolvedor.
 
 ---
 

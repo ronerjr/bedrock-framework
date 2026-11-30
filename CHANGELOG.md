@@ -28,6 +28,8 @@ milestones; 2.0.0 is the first release with a deliberate security posture.
 - The `.agents/` working notes were removed from the repository and are now ignored. The committee
   rules moved to `docs/ARCHITECTURAL_COMMITTEE_RULES.md`.
 - The playground escapes route data, and the example logs through `BedrockLogger`.
+- Tests wait for conditions with a deadline (`Waits.eventually`) instead of fixed sleeps. The example
+  tests use a temporary SQLite file. `Application.createApp(http, ws, jdbcUrl)` takes the database URL.
 
 ## [2.1.0] - Lifecycle hooks, WebSocket features and hardening
 

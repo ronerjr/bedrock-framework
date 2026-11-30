@@ -1,5 +1,6 @@
 package com.bedrock.core;
 
+import com.bedrock.testsupport.Waits;
 import com.bedrock.core.ws.server.BedrockWebSocketServer;
 import com.bedrock.core.ws.server.BedrockWebSocketSession;
 import com.bedrock.core.ws.server.WebSocketEndpointBinding;
@@ -303,11 +304,7 @@ class BedrockHardeningTest {
                 long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
 
                 assertTrue(elapsedMillis < 10_000, "broadcasts must not block on the stalled client: " + elapsedMillis + " ms");
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (server.getSessionRegistry().size() > 0 && System.nanoTime() < deadline) {
-                    Thread.sleep(50);
-                }
-                assertEquals(0, server.getSessionRegistry().size(), "slow consumer must be evicted");
+                Waits.eventually(() -> server.getSessionRegistry().size() == 0, "slow consumer must be evicted");
             }
         }
     }

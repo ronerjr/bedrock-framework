@@ -1,5 +1,6 @@
 package com.bedrock.example;
 
+import com.bedrock.testsupport.Waits;
 import com.bedrock.core.BedrockApp;
 import com.bedrock.core.ws.protocol.WebSocketCloseStatus;
 import com.bedrock.core.ws.server.BedrockWebSocketSession;
@@ -371,7 +372,9 @@ public class ChatWebSocketAdversarialTest {
                 // Abruptly abort client 1 and client 2 (simulating hard TCP drop / RST)
                 clients.get(1).abort();
                 clients.get(2).abort();
-                Thread.sleep(100);
+                ChatWebSocket chat = app.getContainer().getBean(ChatWebSocket.class);
+                Waits.eventually(() -> chat.getConnectedCount() == clientCount - 2,
+                        "server did not drop the aborted clients");
 
                 // Client 0 broadcasts a message
                 String testBroadcast = "[Surviving] Can everyone hear me?";
