@@ -24,9 +24,20 @@ import java.util.Optional;
  *    guarantees that user input is never interpreted as executable SQL syntax.
  * 3. ResultSet Cursor: Traverses rows one by one with rs.next() and delegates mapping to RowMapper.
  */
-public class BedrockJdbc {
+public class BedrockJdbc implements AutoCloseable {
 
     private final ConnectionProvider connectionProvider;
+    private ConnectionPool pool;
+
+    /**
+     * Releases the connection pool, if this instance was created with {@link #pooled(String, int)}.
+     * Other instances hold no resources, so calling this is harmless.
+     */
+    public void close() {
+        if (pool != null) {
+            pool.close();
+        }
+    }
 
     public BedrockJdbc(ConnectionProvider connectionProvider) {
         this.connectionProvider = connectionProvider;
@@ -56,6 +67,36 @@ public class BedrockJdbc {
     /**
      * Creates a BedrockJdbc instance with a JDBC connection URL, username, and password.
      */
+    /**
+     * Creates a JDBC facade that reuses a bounded set of connections (opt-in).
+     *
+     * <p>Compare with {@link #of(String)}, which opens one connection per operation. Use this when
+     * the application runs many queries, and remember to {@link #close()} it on shutdown.</p>
+     *
+     * @param jdbcUrl  JDBC URL, e.g. {@code jdbc:sqlite:bedrock.db}.
+     * @param poolSize Maximum number of connections kept open at once.
+     * @return A pooled BedrockJdbc.
+     */
+    public static BedrockJdbc pooled(String jdbcUrl, int poolSize) {
+        return pooled(jdbcUrl, null, null, poolSize);
+    }
+
+    /**
+     * Pooled variant with credentials. See {@link #pooled(String, int)}.
+     *
+     * @param jdbcUrl  JDBC URL.
+     * @param user     Database user, or null.
+     * @param password Database password, or null.
+     * @param poolSize Maximum number of connections kept open at once.
+     * @return A pooled BedrockJdbc.
+     */
+    public static BedrockJdbc pooled(String jdbcUrl, String user, String password, int poolSize) {
+        ConnectionPool pool = new ConnectionPool(jdbcUrl, user, password, poolSize);
+        BedrockJdbc jdbc = new BedrockJdbc(pool);
+        jdbc.pool = pool;
+        return jdbc;
+    }
+
     public static BedrockJdbc of(String jdbcUrl, String user, String password) {
         return new BedrockJdbc(() -> DriverManager.getConnection(jdbcUrl, user, password));
     }

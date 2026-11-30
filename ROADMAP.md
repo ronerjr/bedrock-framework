@@ -86,9 +86,13 @@ Nossa trilha é desenhada para acompanhar a curva real de aprendizado de um dese
 
 ---
 
-### 📚 Pendências conscientes (próximos ciclos)
-- **Mass assignment em POJOs:** campos não anotados ainda são aceitos na entrada. Records e `@BedrockIgnore` são o caminho recomendado.
-- **Pool de conexões JDBC:** hoje cada operação abre uma conexão. Está documentado em `docs/SCOPE.md` como decisão didática.
+### 📚 Decisões tomadas após a 2.1
+- **Mass assignment em POJOs:** binding de request só para classes anotadas com `@BedrockBindable` (opt-in), com `@BedrockIgnore` para campos sensíveis. Records continuam como caminho recomendado.
+  - *Conceito Ensinado:* Allow-list explícita versus deny-list, e por que a segurança deve ser uma escolha consciente.
+- **Pool JDBC opcional:** `BedrockJdbc.pooled(...)` implementa um pool limitado em ~100 linhas. O padrão `BedrockJdbc.of(...)` continua abrindo uma conexão por operação, para que o ciclo de vida fique visível.
+  - *Conceito Ensinado:* Semáforos, reuso de conexões por `Proxy` e validação antes de reutilizar.
+
+### 🔜 Pendências
 - **Testes:** alguns testes ainda usam `Thread.sleep`, e os testes do exemplo gravam `bedrock.db` no diretório de execução.
 
 ---

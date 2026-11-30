@@ -112,4 +112,28 @@ class BedrockConsolidationTest {
         container.register(EnglishGreeter.class, PortugueseGreeter.class, Consumer.class);
         assertEquals("oi", container.getBean(Consumer.class).greeter.hi());
     }
+
+    // --------------------------------------------------- opt-in POJO binding
+
+    public static class UnmarkedForm {
+        public String displayName;
+    }
+
+    @com.bedrock.core.BedrockBindable
+    public static class MarkedForm {
+        public String displayName;
+    }
+
+    @Test
+    void unmarkedPojoIsRefusedForRequestBinding() {
+        BedrockException ex = assertThrows(BedrockException.class,
+                () -> BedrockJson.fromJson("{\"displayName\":\"x\"}", UnmarkedForm.class));
+        assertTrue(ex.getReason().contains("@BedrockBindable"), ex.getReason());
+    }
+
+    @Test
+    void markedPojoBindsAsBefore() {
+        MarkedForm form = BedrockJson.fromJson("{\"displayName\":\"Ada\"}", MarkedForm.class);
+        assertEquals("Ada", form.displayName);
+    }
 }
