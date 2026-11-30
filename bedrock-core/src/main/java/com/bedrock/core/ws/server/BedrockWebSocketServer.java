@@ -94,8 +94,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class BedrockWebSocketServer implements AutoCloseable {
 
+    /** Default maximum number of simultaneous connections (handshakes in progress included). */
+    public static final int DEFAULT_MAX_CONNECTIONS = 1024;
+
+    /** Default maximum payload size of one message, including fragmented messages (1 MB). */
+    public static final int DEFAULT_MAX_MESSAGE_BYTES = 1024 * 1024;
+
     private final String host;
     private final int configuredPort;
+    private final int maxConnections;
+    private final int maxMessageBytes;
     private final Map<String, WebSocketEndpointBinding> routes = new ConcurrentHashMap<>();
     private final WebSocketSessionRegistry sessionRegistry = new WebSocketSessionRegistry();
     private final WebSocketClientHandler clientHandler;
@@ -124,10 +132,25 @@ public class BedrockWebSocketServer implements AutoCloseable {
      * @param port Port number (0 for ephemeral).
      */
     public BedrockWebSocketServer(String host, int port) {
+        this(host, port, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_MESSAGE_BYTES);
+    }
+
+    /**
+     * Creates a WebSocket server with explicit resource limits.
+     *
+     * @param host            Bind host (blank or null means loopback {@code 127.0.0.1}).
+     * @param port            Port number (0 for ephemeral).
+     * @param maxConnections  Maximum simultaneous connections; extra clients get HTTP 503.
+     * @param maxMessageBytes Maximum payload size of one message (fragments included); larger
+     *                        messages are closed with status 1009 (Message Too Big).
+     */
+    public BedrockWebSocketServer(String host, int port, int maxConnections, int maxMessageBytes) {
         this.host = (host == null || host.isBlank()) ? "127.0.0.1" : host.trim();
         this.configuredPort = port;
         this.boundPort = port;
-        this.clientHandler = new WebSocketClientHandler(this.routes, this.sessionRegistry);
+        this.maxConnections = maxConnections;
+        this.maxMessageBytes = maxMessageBytes;
+        this.clientHandler = new WebSocketClientHandler(this.routes, this.sessionRegistry, maxConnections, maxMessageBytes);
     }
 
     /**
@@ -216,6 +239,42 @@ public class BedrockWebSocketServer implements AutoCloseable {
     }
 
     /**
+     * Sets the handshake and idle timeouts. Call before {@link #start()} or at any time; the new
+     * values apply to connections accepted afterwards and to the running watchdog.
+     *
+     * @param handshake Maximum time for a client to complete the HTTP upgrade (default 10 s).
+     * @param idle      Maximum silence on an open connection before it is closed (default 5 min).
+     * @return This server for fluent chaining.
+     */
+    public BedrockWebSocketServer setTimeouts(java.time.Duration handshake, java.time.Duration idle) {
+        clientHandler.setTimeouts(handshake, idle);
+        return this;
+    }
+
+    /**
+     * Sets the browser origins allowed to open WebSocket connections (replaces any earlier list). Same-host origins (the page was
+     * served from the same host name as the WebSocket endpoint, port ignored) are always allowed;
+     * any other origin is refused with HTTP 403.
+     *
+     * @param origins Origins such as {@code https://app.example.com}.
+     * @return This server for fluent chaining.
+     */
+    public BedrockWebSocketServer allowOrigins(String... origins) {
+        clientHandler.setAllowedOrigins(java.util.Set.of(origins));
+        return this;
+    }
+
+    /** @return The maximum number of simultaneous connections. */
+    public int getMaxConnections() {
+        return maxConnections;
+    }
+
+    /** @return The maximum payload size of one message in bytes. */
+    public int getMaxMessageBytes() {
+        return maxMessageBytes;
+    }
+
+    /**
      * Returns the bound local TCP port.
      * If configured with port 0, returns the actual ephemeral port allocated by the operating system.
      *
@@ -254,6 +313,7 @@ public class BedrockWebSocketServer implements AutoCloseable {
 
             this.boundPort = ((InetSocketAddress) serverChannel.getLocalAddress()).getPort();
 
+            clientHandler.startWatchdog();
             acceptThread = Thread.ofVirtual()
                     .name("ws-accept-" + boundPort)
                     .start(this::acceptLoop);
@@ -288,6 +348,7 @@ public class BedrockWebSocketServer implements AutoCloseable {
             }
 
             // 3. Gracefully close all active sessions with 1001 Going Away
+            clientHandler.stopWatchdog();
             sessionRegistry.closeAll(WebSocketCloseStatus.GOING_AWAY_CODE, "Server shutting down");
             BedrockLogger.info("WS-SERVER", "WebSocket server stopped cleanly.");
         }

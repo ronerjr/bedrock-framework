@@ -113,4 +113,23 @@ class BedrockBodyLimitAndBindTest {
             assertTrue(http.getAddress().isAnyLocalAddress(), "explicit 0.0.0.0 must be honoured");
         }
     }
+
+    @Test
+    void devToolsAreServedByDefaultAndCanBeDisabled() throws Exception {
+        try (BedrockApp app = BedrockApp.create(0)) {
+            app.start();
+            assertEquals(200, httpGet(app.getPort(), "/bedrock/api/routes").statusCode());
+        }
+        try (BedrockApp app = BedrockApp.create(0).devTools(false)) {
+            app.start();
+            assertEquals(404, httpGet(app.getPort(), "/bedrock/api/routes").statusCode());
+            assertEquals(404, httpGet(app.getPort(), "/bedrock/ui").statusCode());
+        }
+    }
+
+    private static HttpResponse<String> httpGet(int port, String path) throws Exception {
+        return HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
 }

@@ -67,6 +67,12 @@ public class BedrockApp implements AutoCloseable {
     private HttpServer httpServer = null;
     private final AtomicBoolean running = new AtomicBoolean(false);
 
+    // Developer tooling (/bedrock/ui and /bedrock/api/routes); on by default
+    private volatile boolean devToolsEnabled = true;
+
+    // Whether unexpected-error responses include the exception message (off by default)
+    private volatile boolean exposeErrorDetails = false;
+
     private BedrockApp(String host, int port) {
         this.host = (host == null || host.isBlank()) ? DEFAULT_HOST : host.trim();
         this.port = port;
@@ -74,8 +80,20 @@ public class BedrockApp implements AutoCloseable {
         this.container = new BedrockContainer();
 
         // Auto-mapping for Developer Experience (DX) routes
-        this.router.addRoute("GET", "/bedrock/ui", ctx -> ctx.html(BedrockPlayground.getHtml()));
-        this.router.addRoute("GET", "/bedrock/api/routes", ctx -> ctx.ok(this.router.getRegisteredRoutes()));
+        this.router.addRoute("GET", "/bedrock/ui", ctx -> {
+            if (!devToolsEnabled) {
+                ctx.notFound("Developer tools are disabled for this application.");
+                return;
+            }
+            ctx.html(BedrockPlayground.getHtml());
+        });
+        this.router.addRoute("GET", "/bedrock/api/routes", ctx -> {
+            if (!devToolsEnabled) {
+                ctx.notFound("Developer tools are disabled for this application.");
+                return;
+            }
+            ctx.ok(this.router.getRegisteredRoutes());
+        });
     }
 
     /**
@@ -94,6 +112,50 @@ public class BedrockApp implements AutoCloseable {
      */
     public static BedrockApp create(int port) {
         return new BedrockApp(DEFAULT_HOST, port);
+    }
+
+    /**
+     * Enables or disables the developer tooling routes {@code /bedrock/ui} (playground) and
+     * {@code /bedrock/api/routes} (route listing). They are enabled by default. Disable them
+     * for any deployment that is reachable by people you do not trust; a disabled route answers 404.
+     *
+     * @param enabled True to serve the developer tooling routes.
+     * @return This BedrockApp instance for fluent chaining.
+     */
+    public BedrockApp devTools(boolean enabled) {
+        this.devToolsEnabled = enabled;
+        return this;
+    }
+
+    /**
+     * Controls whether HTTP 500 responses include the internal exception message in their
+     * {@code detail} field. Off by default, because messages can reveal SQL, file paths or
+     * library internals. Turn it on only in local development.
+     *
+     * @param expose True to include exception messages in 500 responses.
+     * @return This BedrockApp instance for fluent chaining.
+     */
+    public BedrockApp exposeErrorDetails(boolean expose) {
+        this.exposeErrorDetails = expose;
+        return this;
+    }
+
+    /**
+     * Returns whether 500 responses include internal exception messages.
+     *
+     * @return True if error details are exposed to clients.
+     */
+    public boolean isExposeErrorDetails() {
+        return exposeErrorDetails;
+    }
+
+    /**
+     * Returns whether the developer tooling routes are served.
+     *
+     * @return True if {@code /bedrock/ui} and {@code /bedrock/api/routes} are enabled.
+     */
+    public boolean isDevToolsEnabled() {
+        return devToolsEnabled;
     }
 
     /**
@@ -122,6 +184,20 @@ public class BedrockApp implements AutoCloseable {
      * @throws BedrockException If port is outside 0-65535 or if WebSockets are already enabled.
      */
     public synchronized BedrockApp enableWebSockets(int port) {
+        return enableWebSockets(port, BedrockWebSocketServer.DEFAULT_MAX_CONNECTIONS,
+                BedrockWebSocketServer.DEFAULT_MAX_MESSAGE_BYTES);
+    }
+
+    /**
+     * Enables WebSockets with explicit resource limits. See {@link #enableWebSockets(int)} for lifecycle details.
+     *
+     * @param port            Port number (0 for dynamic ephemeral port allocation).
+     * @param maxConnections  Maximum simultaneous WebSocket connections; extra clients receive HTTP 503.
+     * @param maxMessageBytes Maximum payload size of one message in bytes.
+     * @return This BedrockApp instance for fluent chaining.
+     * @throws BedrockException If the port is out of range, a limit is invalid, or WebSockets are already enabled.
+     */
+    public synchronized BedrockApp enableWebSockets(int port, int maxConnections, int maxMessageBytes) {
         if (port < 0 || port > 65535) {
             throw new BedrockException(
                     "Invalid WebSocket port: " + port,
@@ -136,7 +212,7 @@ public class BedrockApp implements AutoCloseable {
         }
 
         this.wsPort = port;
-        this.webSocketServer = new BedrockWebSocketServer(this.host, port);
+        this.webSocketServer = new BedrockWebSocketServer(this.host, port, maxConnections, maxMessageBytes);
         BedrockLogger.info("SYSTEM", "WebSockets configured on port " + port);
 
         // Bind any @BedrockSocket classes queued before enableWebSockets was called
@@ -308,7 +384,7 @@ public class BedrockApp implements AutoCloseable {
             problem.put("type", "https://bedrock.dev/errors/payload-too-large");
             problem.put("title", "Payload Too Large");
             problem.put("status", 413);
-            problem.put("detail", tooLarge.getMessage());
+            problem.put("detail", tooLarge.getReason());
             problem.put("maxBytes", tooLarge.getMaxBytes());
             ctx.status(413).json(problem);
             return;
@@ -320,7 +396,7 @@ public class BedrockApp implements AutoCloseable {
             problem.put("type", "https://bedrock.dev/errors/validation-error");
             problem.put("title", "Validation Error");
             problem.put("status", 400);
-            problem.put("detail", bve.getMessage());
+            problem.put("detail", bve.getReason() != null ? bve.getReason() : "Invalid request.");
             problem.put("parameter", bve.getParameterName());
             if (bve.getInvalidValue() != null) {
                 problem.put("invalidValue", bve.getInvalidValue());
@@ -333,12 +409,19 @@ public class BedrockApp implements AutoCloseable {
         }
 
         // 3. Fallback: RFC 7807 Problem Details 500 Internal Server Error
-        BedrockLogger.error("HTTP-SERVER", "Unhandled exception in request: " + cause.getMessage());
+        // Full diagnostics stay on the server log; clients only learn the generic message
+        // unless the developer explicitly opts in with exposeErrorDetails(true).
+        BedrockLogger.error("HTTP-SERVER", "Unhandled exception in request " + ctx.method() + " " + ctx.path()
+                + ": " + cause);
         Map<String, Object> problem = new LinkedHashMap<>();
         problem.put("type", "https://bedrock.dev/errors/internal-server-error");
         problem.put("title", "Internal Server Error");
         problem.put("status", 500);
-        problem.put("detail", cause.getMessage() != null ? cause.getMessage() : "An unexpected error occurred");
+        String detail = "An unexpected error occurred.";
+        if (exposeErrorDetails && cause.getMessage() != null) {
+            detail = cause.getMessage();
+        }
+        problem.put("detail", detail);
         ctx.status(500).json(problem);
     }
 
@@ -478,6 +561,23 @@ public class BedrockApp implements AutoCloseable {
     }
 
     /**
+     * Gives the JDK HTTP server request and response time limits, so a client that trickles a
+     * request (or stops reading a response) cannot hold a connection forever. The JDK reads these
+     * properties once, when its HTTP implementation is first loaded, so values set here apply only
+     * if nothing set them earlier in the JVM. Explicit values from the command line always win.
+     */
+    private static void applyHttpTimeoutDefaults() {
+        setPropertyIfAbsent("sun.net.httpserver.maxReqTime", "10");   // seconds to receive a request
+        setPropertyIfAbsent("sun.net.httpserver.maxRspTime", "30");   // seconds to send a response
+    }
+
+    private static void setPropertyIfAbsent(String key, String value) {
+        if (System.getProperty(key) == null) {
+            System.setProperty(key, value);
+        }
+    }
+
+    /**
      * Starts the native HTTP server coupled with Virtual Threads, as well as the WebSocket server (if enabled).
      */
     public synchronized void start() {
@@ -488,6 +588,7 @@ public class BedrockApp implements AutoCloseable {
 
         try {
             // 1. Start Native HTTP Server
+            applyHttpTimeoutDefaults();
             httpServer = HttpServer.create(new InetSocketAddress(host, port), 0);
             httpServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
 

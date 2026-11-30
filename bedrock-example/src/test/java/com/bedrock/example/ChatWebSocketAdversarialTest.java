@@ -457,10 +457,15 @@ public class ChatWebSocketAdversarialTest {
         ChatWebSocket chatWebSocket = new ChatWebSocket();
 
         MockSession healthy1 = new MockSession("healthy-1");
+        // Fails only on the alert broadcast, so it stays registered through open/join
+        // and is evicted by the broadcast under test (not by its own welcome message).
         MockSession faulty = new MockSession("faulty-2") {
             @Override
             public void send(String message) {
-                throw new IllegalStateException("Broken pipe connection simulation");
+                if (message.startsWith("[Alert]")) {
+                    throw new IllegalStateException("Broken pipe connection simulation");
+                }
+                super.send(message);
             }
         };
         MockSession healthy2 = new MockSession("healthy-3");

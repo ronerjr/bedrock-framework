@@ -67,6 +67,25 @@ import java.util.concurrent.ConcurrentHashMap;
 @BedrockSocket("/chat")
 public class ChatWebSocket {
 
+    /**
+     * Longest chat message accepted from a client, in characters. The framework's own frame limit
+     * (1 MB) still applies; this limit keeps one message from being amplified to every client.
+     */
+    public static final int MAX_MESSAGE_CHARS = 100_000;
+
+    /** Longest nickname, in Unicode code points. */
+    static final int MAX_NICK_CHARS = 40;
+
+    /** Nicknames may not contain square brackets (they would fake a sender tag) or control characters. */
+    private static final java.util.regex.Pattern NICK_FORBIDDEN =
+            java.util.regex.Pattern.compile("[\\[\\]\\p{Cc}]");
+
+    private static boolean isValidNick(String nick) {
+        return !nick.isBlank()
+                && nick.codePointCount(0, nick.length()) <= MAX_NICK_CHARS
+                && !NICK_FORBIDDEN.matcher(nick).find();
+    }
+
     private static final String LOG_TAG = "CHAT-WS";
 
     /**
@@ -124,28 +143,30 @@ public class ChatWebSocket {
         String text = message.trim();
         String shortId = getShortId(session.getId());
 
-        // Support optional dynamic nickname change: /nick <name>
-        if (text.startsWith("/nick ")) {
-            String newNick = text.substring(6).trim();
-            if (!newNick.isBlank()) {
-                String oldName = getDisplayName(session);
-                session.setAttribute("username", newNick);
-                BedrockLogger.info(LOG_TAG, "User " + shortId + " changed name to: " + newNick);
-                broadcast("[System] " + oldName + " is now known as " + newNick);
-                return;
-            }
+        if (text.length() > MAX_MESSAGE_CHARS) {
+            session.send("[System] Message too long (maximum " + MAX_MESSAGE_CHARS + " characters).");
+            return;
         }
 
-        // Check if message is already pre-formatted with sender tag (e.g. [Sender] message)
-        if (text.startsWith("[") && text.contains("] ")) {
-            BedrockLogger.info(LOG_TAG, "Broadcasting formatted message: " + text);
-            broadcast(text);
-        } else {
-            // Standard user broadcast: [User <id>] <message> or [<nickname>] <message>
-            String sender = getDisplayName(session);
-            BedrockLogger.info(LOG_TAG, "Broadcasting from " + sender + ": " + text);
-            broadcast("[" + sender + "] " + text);
+        // Optional nickname change: /nick <name>. Only the server ever writes "[System]" lines,
+        // so clients cannot impersonate it: every client message is prefixed with its sender name.
+        if (text.startsWith("/nick ")) {
+            String newNick = text.substring(6).trim();
+            if (!isValidNick(newNick)) {
+                session.send("[System] Nicknames must be 1-" + MAX_NICK_CHARS
+                        + " characters and cannot contain '[', ']' or control characters.");
+                return;
+            }
+            String oldName = getDisplayName(session);
+            session.setAttribute("username", newNick);
+            BedrockLogger.info(LOG_TAG, "User " + shortId + " changed name to: " + newNick);
+            broadcast("[System] " + oldName + " is now known as " + newNick);
+            return;
         }
+
+        String sender = getDisplayName(session);
+        BedrockLogger.info(LOG_TAG, "Broadcasting from " + sender + ": " + text);
+        broadcast("[" + sender + "] " + text);
     }
 
     /**
