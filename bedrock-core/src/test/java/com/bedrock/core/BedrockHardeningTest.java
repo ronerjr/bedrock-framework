@@ -32,6 +32,7 @@ class BedrockHardeningTest {
 
     public record Num(int id) {}
 
+    @BedrockBindable
     public static class Account {
         public String username = "ada";
         @BedrockIgnore

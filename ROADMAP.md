@@ -64,6 +64,39 @@ Nossa trilha é desenhada para acompanhar a curva real de aprendizado de um dese
 
 ---
 
+## ✅ Versão 2.1 - *Endurecimento de Segurança (Lições de Auditoria)* (Concluído)
+*Foco: Cada falha encontrada numa auditoria completa vira uma lição: o que estava errado, por que importa e como o teste prova a correção.*
+
+- [x] **Erros sem vazamento:** respostas 500 mostram mensagem genérica; a causa vai para o log do servidor (`exposeErrorDetails(true)` só em desenvolvimento).
+  - *Conceito Ensinado:* Informação sensível em mensagens de erro (OWASP A05, Security Misconfiguration).
+- [x] **Entrada malformada é erro do cliente:** JSON inválido, tipos errados e números malformados retornam 400, não 500.
+  - *Conceito Ensinado:* Separar erros de cliente (4xx) de erros de servidor (5xx), e a gramática estrita do RFC 8259.
+- [x] **Limites e timeouts:** corpo HTTP até 1 MB (413); tempo máximo de requisição e resposta no JDK; handshake e inatividade no WebSocket; limite de conexões (503) e de mensagem (1009).
+  - *Conceito Ensinado:* Recursos finitos: um servidor sem limites pode ser derrubado por um único cliente lento.
+- [x] **Broadcast que não bloqueia:** cada sessão tem fila de saída limitada e thread escritora; cliente lento é removido (slow consumer).
+  - *Conceito Ensinado:* Contrapressão e head-of-line blocking em sistemas de tempo real.
+- [x] **Origin no WebSocket:** handshake de outro host recebe 403; origens permitidas são configuráveis.
+  - *Conceito Ensinado:* Cross-Site WebSocket Hijacking e a política de mesma origem nos navegadores.
+- [x] **`@BedrockIgnore`:** campos sensíveis saem do JSON em entrada e saída; grafos cíclicos falham com erro claro.
+  - *Conceito Ensinado:* Exposição de dados por serialização automática.
+- [x] **Rotas e IoC determinísticos:** rota duplicada falha no startup; roteamento sobre o caminho bruto; dependências ambíguas falham em vez de escolher uma ao acaso.
+  - *Conceito Ensinado:* Ordem de registro, codificação de URL e injeção de dependência explícita.
+- [x] **Playground sem injeção de HTML:** caminhos de rota são escapados antes de entrar no DOM.
+  - *Conceito Ensinado:* XSS refletido e a diferença entre dados e marcação.
+
+---
+
+### 📚 Decisões tomadas após a 2.1
+- **Mass assignment em POJOs:** binding de request só para classes anotadas com `@BedrockBindable` (opt-in), com `@BedrockIgnore` para campos sensíveis. Records continuam como caminho recomendado.
+  - *Conceito Ensinado:* Allow-list explícita versus deny-list, e por que a segurança deve ser uma escolha consciente.
+- **Pool JDBC opcional:** `BedrockJdbc.pooled(...)` implementa um pool limitado em ~100 linhas. O padrão `BedrockJdbc.of(...)` continua abrindo uma conexão por operação, para que o ciclo de vida fique visível.
+  - *Conceito Ensinado:* Semáforos, reuso de conexões por `Proxy` e validação antes de reutilizar.
+
+### 🔜 Pendências
+- **Testes:** alguns testes ainda usam `Thread.sleep`, e os testes do exemplo gravam `bedrock.db` no diretório de execução.
+
+---
+
 ## 🛡️ Versão 3.0 - *Segurança Prática*
 *Foco: Proteger rotas e autenticar usuários sem a complexidade do Spring Security.*
 

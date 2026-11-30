@@ -361,6 +361,14 @@ public final class BedrockJson {
 
         // Classic POJO Deserialization
         if (node instanceof Map<?, ?> map) {
+            if (!targetClass.isAnnotationPresent(BedrockBindable.class)) {
+                throw new BedrockException(
+                    "Refusing to bind request JSON into '" + targetClass.getSimpleName()
+                        + "': the class is not marked @BedrockBindable.",
+                    "Annotate the class with @BedrockBindable after reviewing its fields (use @BedrockIgnore on sensitive ones), "
+                        + "or bind a record instead: records bind only their constructor parameters."
+                );
+            }
             try {
                 Constructor<?> noArgConstructor = targetClass.getDeclaredConstructor();
                 noArgConstructor.setAccessible(true);
