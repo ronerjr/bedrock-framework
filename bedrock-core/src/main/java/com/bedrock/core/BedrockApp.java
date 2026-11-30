@@ -5,6 +5,8 @@ import com.bedrock.core.ws.server.BedrockWebSocketServer;
 import com.bedrock.core.ws.server.WebSocketEndpointScanner;
 import com.bedrock.exception.BedrockException;
 import com.bedrock.exception.BedrockPayloadTooLargeException;
+import com.bedrock.exception.BedrockRateLimitedException;
+import com.bedrock.core.ratelimit.RateLimiter;
 import com.bedrock.exception.BedrockValidationException;
 import com.bedrock.ioc.BedrockContainer;
 import com.bedrock.web.*;
@@ -325,6 +327,29 @@ public class BedrockApp implements AutoCloseable {
         return this;
     }
 
+    /**
+     * Limits each client IP address to a token-bucket budget (see {@link RateLimiter}).
+     * A client may burst up to {@code capacity} requests, then is held to {@code refillPerSecond}.
+     * Refused requests receive HTTP 429 with a {@code Retry-After} header.
+     *
+     * <p>The limit is keyed on the TCP peer address. Behind a reverse proxy every client then
+     * shares the proxy's address, so the limit must be enforced at the proxy instead.</p>
+     *
+     * @param capacity        Largest burst allowed per client.
+     * @param refillPerSecond Sustained requests per second per client.
+     * @return This BedrockApp instance for fluent chaining.
+     */
+    public BedrockApp rateLimit(int capacity, double refillPerSecond) {
+        RateLimiter limiter = new RateLimiter(capacity, refillPerSecond);
+        return before(ctx -> {
+            RateLimiter.Decision decision = limiter.tryAcquire(ctx.remoteAddress());
+            if (!decision.allowed()) {
+                long seconds = Math.max(1, (decision.retryAfter().toMillis() + 999) / 1000);
+                throw new BedrockRateLimitedException(seconds);
+            }
+        });
+    }
+
     public BedrockApp before(Middleware middleware) {
         router.before(middleware);
         return this;
@@ -379,6 +404,18 @@ public class BedrockApp implements AutoCloseable {
         }
 
         // 2a. Oversized request body -> 413 Payload Too Large
+        if (cause instanceof BedrockRateLimitedException limited) {
+            ctx.setHeader("Retry-After", String.valueOf(limited.getRetryAfterSeconds()));
+            Map<String, Object> problem = new LinkedHashMap<>();
+            problem.put("type", "https://bedrock.dev/errors/rate-limited");
+            problem.put("title", "Too Many Requests");
+            problem.put("status", 429);
+            problem.put("detail", limited.getReason());
+            problem.put("retryAfterSeconds", limited.getRetryAfterSeconds());
+            ctx.status(429).json(problem);
+            return;
+        }
+
         if (cause instanceof BedrockPayloadTooLargeException tooLarge) {
             Map<String, Object> problem = new LinkedHashMap<>();
             problem.put("type", "https://bedrock.dev/errors/payload-too-large");
