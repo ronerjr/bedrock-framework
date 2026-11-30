@@ -4,9 +4,21 @@ All notable changes to Bedrock Java are documented here. This project follows
 [Semantic Versioning](https://semver.org/). Versions before 2.0.0 were educational
 milestones; 2.0.0 is the first release with a deliberate security posture.
 
-## [2.0.0] - WebSockets, secure defaults and hardening
+## [2.1.0] - Lifecycle hooks, WebSocket features and hardening
 
-Version 2.0.0 includes everything from the 1.x line plus the changes below. Several of them
+Note: a `v2.0.0` tag already exists on `main` (the first WebSocket release). Version 2.1.0 supersedes it
+and includes everything from that release, plus the changes below. The breaking-change list is relative
+to 1.x and to the `v2.0.0` tag, as noted per item.
+
+### Added from the v2.0.0 line (merged from `main`)
+
+- `@BedrockInit` and `@BedrockDestroy` lifecycle hooks on managed beans. Destroy runs in reverse order.
+- WebSocket subprotocol negotiation: `@BedrockSocket(path = ..., subprotocols = {...})`.
+- Query parameters from the upgrade URL: `session.getQueryParam("nick")`.
+- Optional RFC 6455 ping heartbeat: `enableHeartbeat(Duration)`.
+- Architecture committee and ADR-001 under `docs/`.
+
+ Several of them
 change behaviour that 1.x users may depend on. The **Breaking changes** section lists each one
 with its migration path.
 
@@ -59,7 +71,7 @@ with its migration path.
 ### Build
 
 - JUnit and Mockito versions are managed in the parent POM.
-- Version bumped to 2.0.0 across all modules.
+- Version bumped to 2.1.0 across all modules.
 
 ## [1.3.0]
 

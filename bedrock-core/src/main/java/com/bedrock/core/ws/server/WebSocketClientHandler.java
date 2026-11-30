@@ -96,6 +96,9 @@ public class WebSocketClientHandler {
 
     private static final AtomicLong CLIENT_COUNTER = new AtomicLong(1);
     private static final int INITIAL_BUFFER_SIZE = 8192; // 8 KB
+    /** Default maximum message payload: 1 MB, the RFC 6455 denial-of-service guard. */
+    public static final int DEFAULT_MAX_PAYLOAD_SIZE = BedrockWebSocketServer.DEFAULT_MAX_MESSAGE_BYTES;
+
     /** Worst-case RFC 6455 frame header (2 bytes + 8-byte extended length + 4-byte mask key). */
     private static final int MAX_FRAME_OVERHEAD = 14;
 
@@ -141,6 +144,19 @@ public class WebSocketClientHandler {
         this(routes, sessionRegistry,
                 BedrockWebSocketServer.DEFAULT_MAX_CONNECTIONS,
                 BedrockWebSocketServer.DEFAULT_MAX_MESSAGE_BYTES);
+    }
+
+    /**
+     * Constructs a handler with an explicit maximum payload size and the default connection limit.
+     *
+     * @param routes          Thread-safe route map of registered endpoints.
+     * @param sessionRegistry Session registry tracking active connections.
+     * @param maxPayloadSize  Maximum allowed message payload in bytes.
+     */
+    public WebSocketClientHandler(Map<String, WebSocketEndpointBinding> routes,
+                                  WebSocketSessionRegistry sessionRegistry,
+                                  int maxPayloadSize) {
+        this(routes, sessionRegistry, BedrockWebSocketServer.DEFAULT_MAX_CONNECTIONS, maxPayloadSize);
     }
 
     /**
@@ -391,16 +407,27 @@ public class WebSocketClientHandler {
             }
 
             // -----------------------------------------------------------------
+            // Subprotocol Negotiation
+            // -----------------------------------------------------------------
+            String requestedSubprotocols = handshakeResult.requestedSubprotocols();
+            String negotiatedSubprotocol = binding.negotiateSubprotocol(requestedSubprotocols);
+
+            // -----------------------------------------------------------------
             // Upgrade Negotiated: Send HTTP 101 Switching Protocols
             // -----------------------------------------------------------------
+            byte[] responseBytes = negotiatedSubprotocol != null
+                    ? WebSocketHandshake.createHandshakeResponse(handshakeResult.acceptKey(), negotiatedSubprotocol)
+                    : handshakeResult.responseBytes();
+
             // Register before answering 101, so a client that has seen the upgrade can
-            // already find its session in the registry.
+            // already find its session in the registry. Query params and subprotocol travel with it.
             StandardWebSocketSession session = new StandardWebSocketSession(
-                    sessionId, channel, path, sessionRegistry
+                    sessionId, channel, path, sessionRegistry,
+                    handshakeResult.queryParams(), negotiatedSubprotocol
             );
             sessionRegistry.register(session);
             try {
-                writeFully(channel, ByteBuffer.wrap(handshakeResult.responseBytes()));
+                writeFully(channel, ByteBuffer.wrap(responseBytes));
             } catch (IOException e) {
                 sessionRegistry.unregister(sessionId);
                 throw e;
@@ -461,7 +488,7 @@ public class WebSocketClientHandler {
             WebSocketFrame frame = null;
 
             try {
-                frame = WebSocketFrameParser.parse(buffer);
+                frame = WebSocketFrameParser.parse(buffer, true, maxMessageBytes);
             } catch (WebSocketException protocolEx) {
                 handleProtocolException(channel, session, binding, protocolEx);
                 return;

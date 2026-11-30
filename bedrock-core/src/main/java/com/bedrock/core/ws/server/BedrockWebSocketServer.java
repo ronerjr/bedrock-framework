@@ -12,6 +12,7 @@ import java.nio.channels.AsynchronousCloseException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -113,7 +114,12 @@ public class BedrockWebSocketServer implements AutoCloseable {
 
     private volatile ServerSocketChannel serverChannel;
     private volatile Thread acceptThread;
+    private volatile Thread heartbeatThread;
     private volatile int boundPort;
+
+    // Heartbeat configuration
+    private volatile Duration heartbeatInterval = null;
+    private final AtomicBoolean heartbeatRunning = new AtomicBoolean(false);
 
     /**
      * Creates a WebSocket server bound to the loopback interface ({@code 127.0.0.1}) and the
@@ -133,6 +139,17 @@ public class BedrockWebSocketServer implements AutoCloseable {
      */
     public BedrockWebSocketServer(String host, int port) {
         this(host, port, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_MESSAGE_BYTES);
+    }
+
+    /**
+     * Creates a WebSocket server with an explicit maximum message size and the default connection limit.
+     *
+     * @param host           Bind host (blank or null means loopback {@code 127.0.0.1}).
+     * @param port           Port number (0 for ephemeral).
+     * @param maxPayloadSize Maximum payload size of one message in bytes.
+     */
+    public BedrockWebSocketServer(String host, int port, int maxPayloadSize) {
+        this(host, port, DEFAULT_MAX_CONNECTIONS, maxPayloadSize);
     }
 
     /**
@@ -275,6 +292,32 @@ public class BedrockWebSocketServer implements AutoCloseable {
     }
 
     /**
+     * Enables automatic server-to-client RFC 6455 Ping heartbeat keep-alive.
+     * When running, a background Virtual Thread periodically broadcasts a Ping frame
+     * to all active sessions in the registry.
+     *
+     * @param interval Interval duration between Ping probes (must be positive).
+     * @return This server instance for fluent chaining.
+     */
+    public BedrockWebSocketServer enableHeartbeat(Duration interval) {
+        Objects.requireNonNull(interval, "Heartbeat interval cannot be null");
+        if (interval.isNegative() || interval.isZero()) {
+            throw new IllegalArgumentException("Heartbeat interval must be positive");
+        }
+        this.heartbeatInterval = interval;
+        return this;
+    }
+
+    /**
+     * Returns the maximum payload size of one message in bytes (same value as {@link #getMaxMessageBytes()}).
+     *
+     * @return Max payload size in bytes.
+     */
+    public int getMaxPayloadSize() {
+        return maxMessageBytes;
+    }
+
+    /**
      * Returns the bound local TCP port.
      * If configured with port 0, returns the actual ephemeral port allocated by the operating system.
      *
@@ -318,6 +361,14 @@ public class BedrockWebSocketServer implements AutoCloseable {
                     .name("ws-accept-" + boundPort)
                     .start(this::acceptLoop);
 
+            // Start Heartbeat keep-alive thread if configured
+            if (heartbeatInterval != null && heartbeatRunning.compareAndSet(false, true)) {
+                heartbeatThread = Thread.ofVirtual()
+                        .name("ws-heartbeat-" + boundPort)
+                        .start(this::heartbeatLoop);
+                BedrockLogger.info("WS-SERVER", "Heartbeat keep-alive enabled with interval: " + heartbeatInterval);
+            }
+
             BedrockLogger.info("WS-SERVER", "🦖 Bedrock WebSocket Server listening on " + host + ":" + boundPort);
         }
     }
@@ -328,6 +379,12 @@ public class BedrockWebSocketServer implements AutoCloseable {
     public synchronized void stop() {
         if (running.compareAndSet(true, false)) {
             BedrockLogger.info("WS-SERVER", "Stopping WebSocket server on port " + boundPort + "...");
+
+            // 0. Stop heartbeat loop
+            heartbeatRunning.set(false);
+            if (heartbeatThread != null) {
+                heartbeatThread.interrupt();
+            }
 
             // 1. Close ServerSocketChannel to unblock accept()
             if (serverChannel != null) {
@@ -407,6 +464,34 @@ public class BedrockWebSocketServer implements AutoCloseable {
                     break;
                 }
                 BedrockLogger.error("WS-SERVER", "Fatal error in accept loop: " + t.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Periodic heartbeat loop running on a dedicated Virtual Thread.
+     * Probes all active sessions with RFC 6455 Ping frames.
+     */
+    private void heartbeatLoop() {
+        byte[] pingPayload = "bedrock-ping".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        while (heartbeatRunning.get() && running.get()) {
+            try {
+                Thread.sleep(heartbeatInterval.toMillis());
+            } catch (InterruptedException e) {
+                break;
+            }
+            if (!heartbeatRunning.get() || !running.get()) {
+                break;
+            }
+
+            for (BedrockWebSocketSession session : sessionRegistry.getAll()) {
+                if (session.isOpen()) {
+                    try {
+                        session.sendPing(pingPayload);
+                    } catch (Exception e) {
+                        BedrockLogger.warn("WS-HEARTBEAT", "Failed to send ping to session " + session.getId() + ": " + e.getMessage());
+                    }
+                }
             }
         }
     }
