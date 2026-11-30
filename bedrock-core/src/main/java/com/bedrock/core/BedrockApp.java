@@ -433,7 +433,7 @@ public class BedrockApp implements AutoCloseable {
             }
         }
 
-        // 2a. Oversized request body -> 413 Payload Too Large
+        // 2a. Authentication failure -> 401 Unauthorized
         if (cause instanceof BedrockAuthException auth) {
             // Generic detail on purpose: the reason would tell an attacker what to fix in a forged token
             ctx.setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"");
@@ -459,6 +459,7 @@ public class BedrockApp implements AutoCloseable {
             return;
         }
 
+        // 2b. Oversized request body -> 413 Payload Too Large
         if (cause instanceof BedrockPayloadTooLargeException tooLarge) {
             Map<String, Object> problem = new LinkedHashMap<>();
             problem.put("type", "https://bedrock.dev/errors/payload-too-large");
