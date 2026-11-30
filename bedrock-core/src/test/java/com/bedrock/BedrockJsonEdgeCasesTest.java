@@ -272,6 +272,7 @@ class BedrockJsonEdgeCasesTest {
 
     // --- POJO DESERIALIZATION ---
 
+    @com.bedrock.core.BedrockBindable
     static class NoDefaultConstructor {
         private String value;
 

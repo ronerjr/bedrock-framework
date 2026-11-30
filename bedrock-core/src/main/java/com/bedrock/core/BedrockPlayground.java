@@ -189,6 +189,16 @@ public class BedrockPlayground {
             </div>
 
             <script>
+                // Escapes text before it is placed in HTML, so a route path can never inject markup
+                function esc(value) {
+                    return String(value)
+                        .split('&').join('&amp;')
+                        .split('<').join('&lt;')
+                        .split('>').join('&gt;')
+                        .split('"').join('&quot;')
+                        .split("'").join('&#39;');
+                }
+
                 document.addEventListener('DOMContentLoaded', () => {
                     fetch('/bedrock/api/routes')
                         .then(res => res.json())
@@ -213,8 +223,8 @@ public class BedrockPlayground {
                                 if (pathVariables.length > 0) {
                                     pathInputs = pathVariables.map(v => `
                                         <div class="input-group">
-                                            <label>PathParam: {${v}}</label>
-                                            <input type="text" id="${id}-param-${v}" placeholder="Value for ${v}" autocomplete="off">
+                                            <label>PathParam: {${esc(v)}}</label>
+                                            <input type="text" id="${id}-param-${esc(v)}" placeholder="Value for ${esc(v)}" autocomplete="off">
                                         </div>
                                     `).join('');
                                 }
@@ -222,8 +232,8 @@ public class BedrockPlayground {
                                 const html = `
                                     <div class="route-panel">
                                         <div class="route-header">
-                                            <span class="method ${route.method}">${route.method}</span>
-                                            <span class="path">${route.path}</span>
+                                            <span class="method ${esc(route.method)}">${esc(route.method)}</span>
+                                            <span class="path">${esc(route.path)}</span>
                                             <button onclick="toggleTest('${id}')">Test ⚡</button>
                                         </div>
                                         <div class="test-area" id="${id}-test-area">
@@ -235,7 +245,7 @@ public class BedrockPlayground {
                                             </div>
                                             ` : ''}
                                             <div class="input-group">
-                                                <button class="send-btn" onclick="sendRequest('${id}', '${route.method}', '${route.path}')">Execute Request</button>
+                                                <button class="send-btn" data-route-id="${id}" data-method="${esc(route.method)}" data-path="${esc(route.path)}">Execute Request</button>
                                             </div>
                                             <div class="response-area" style="display: none;" id="${id}-response">
                                                 <div class="status" id="${id}-status"></div>
@@ -245,6 +255,11 @@ public class BedrockPlayground {
                                     </div>
                                 `;
                                 container.innerHTML += html;
+                            });
+
+                            // Bind the Execute buttons after rendering; values travel in data attributes, not inline JS
+                            container.querySelectorAll('.send-btn').forEach(btn => {
+                                btn.addEventListener('click', () => sendRequest(btn.dataset.routeId, btn.dataset.method, btn.dataset.path));
                             });
                         })
                         .catch(err => {

@@ -1,5 +1,6 @@
 package com.bedrock;
 
+import com.bedrock.core.BedrockBindable;
 import com.bedrock.core.BedrockJson;
 import com.bedrock.exception.BedrockException;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ class BedrockJsonTest {
     public record Address(String street, String city) {}
     public record UserWithAddress(String name, Address address) {}
 
+    @BedrockBindable
     public static class PersonPojo {
         private String name;
         private int age;

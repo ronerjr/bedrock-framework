@@ -4,6 +4,27 @@ All notable changes to Bedrock Java are documented here. This project follows
 [Semantic Versioning](https://semver.org/). Versions before 2.0.0 were educational
 milestones; 2.0.0 is the first release with a deliberate security posture.
 
+## [Unreleased]
+
+### Breaking changes
+
+- **POJO request binding is opt-in.** Request JSON is bound into a POJO only if its class is annotated
+  `@BedrockBindable`. Records are unaffected. Migration: review the POJO's fields, add `@BedrockIgnore`
+  to anything sensitive, then annotate the class.
+
+### Added
+
+- `BedrockBindable`: the opt-in annotation above.
+- `BedrockJdbc.pooled(url, size)`: an opt-in bounded connection pool (`ConnectionPool`), written in
+  about 100 lines so students can read it. `BedrockJdbc.of(url)` keeps one connection per operation.
+  `BedrockJdbc` now implements `AutoCloseable`; `close()` releases the pool when there is one.
+
+### Changed
+
+- The `.agents/` working notes were removed from the repository and are now ignored. The committee
+  rules moved to `docs/ARCHITECTURAL_COMMITTEE_RULES.md`.
+- The playground escapes route data, and the example logs through `BedrockLogger`.
+
 ## [2.1.0] - Lifecycle hooks, WebSocket features and hardening
 
 Note: a `v2.0.0` tag already exists on `main` (the first WebSocket release). Version 2.1.0 supersedes it
