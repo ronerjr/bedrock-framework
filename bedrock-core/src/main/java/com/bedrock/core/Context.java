@@ -177,6 +177,20 @@ public class Context {
         }
     }
 
+    /**
+     * The IP address of the TCP peer that opened this connection. This is the socket address,
+     * not a header: a client can forge {@code X-Forwarded-For}, so Bedrock never trusts it by default.
+     *
+     * @return The peer's IP address, or {@code "unknown"} if it cannot be determined.
+     */
+    public String remoteAddress() {
+        java.net.InetSocketAddress peer = exchange.getRemoteAddress();
+        if (peer == null || peer.getAddress() == null) {
+            return "unknown";
+        }
+        return peer.getAddress().getHostAddress();
+    }
+
     public String path() {
         return exchange.getRequestURI().getPath();
     }

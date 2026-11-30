@@ -1,5 +1,6 @@
 package com.bedrock.core.ws.server;
 
+import com.bedrock.testsupport.Waits;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -78,13 +79,13 @@ class BedrockWebSocketResourceLimitsTest {
 
             // Closing one client frees a slot; a new client must be accepted again.
             first.sendClose(WebSocket.NORMAL_CLOSURE, "bye").get(3, TimeUnit.SECONDS);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            String status;
-            do {
-                Thread.sleep(50);
-                status = rawUpgradeStatus(server.getPort());
-            } while (!status.startsWith("HTTP/1.1 101") && System.nanoTime() < deadline);
-            assertTrue(status.startsWith("HTTP/1.1 101"), "Slot should be reusable after a close: " + status);
+            Waits.eventually(() -> {
+                try {
+                    return rawUpgradeStatus(server.getPort()).startsWith("HTTP/1.1 101");
+                } catch (IOException e) {
+                    return false; // not reachable yet; keep polling until the deadline
+                }
+            }, "slot should be reusable after a close");
 
             second.abort();
         }

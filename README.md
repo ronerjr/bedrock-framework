@@ -190,6 +190,7 @@ Bedrock is secure by default. Each limit below can be changed explicitly:
 | WebSocket handshake / idle timeout | 10 s to complete the upgrade; 5 min without inbound bytes | `app.getWebSocketServer().setTimeouts(handshake, idle)` |
 | WebSocket browser origins | Same host name as the endpoint (any port); anything else gets HTTP 403 | `app.getWebSocketServer().allowOrigins("https://app.example")` |
 | WebSocket slow consumers | A client more than 1024 frames behind is closed; broadcasts never wait for it | Built in |
+| Request rate per client IP | Off | `app.rateLimit(20, 5)`: bursts of 20, then 5 requests per second; refused requests get 429 with `Retry-After` |
 | Developer tools (`/bedrock/ui`, `/bedrock/api/routes`) | Enabled | `app.devTools(false)` returns 404 for both routes |
 
 Hiding fields from JSON: annotate a field with `@BedrockIgnore` to exclude it from both
@@ -202,20 +203,6 @@ public class Account {
     private String passwordHash;   // never returned, never bound from a request
 }
 ```
-
-```java
-BedrockApp.create("0.0.0.0", 8080)    // reachable from other machines
-    .devTools(false)                  // hide the playground in production
-    .enableWebSockets(8081, 500, 64 * 1024)
-    .start();
-```
-
----------|---------|---------------|
-| HTTP and WebSocket bind address | `127.0.0.1` (loopback only) | `BedrockApp.create("0.0.0.0", 8080)` to accept connections from the network |
-| Request body size | 1 MB (`Context.MAX_BODY_BYTES`); larger bodies get HTTP 413 | Change the constant, or handle `BedrockPayloadTooLargeException` yourself |
-| WebSocket simultaneous connections | 1024; extra clients get HTTP 503 | `app.enableWebSockets(8081, maxConnections, maxMessageBytes)` |
-| WebSocket message size | 1 MB, fragments included; larger messages close with status 1009 | Same call as above |
-| Developer tools (`/bedrock/ui`, `/bedrock/api/routes`) | Enabled | `app.devTools(false)` returns 404 for both routes |
 
 ```java
 BedrockApp.create("0.0.0.0", 8080)    // reachable from other machines

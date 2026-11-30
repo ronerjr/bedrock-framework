@@ -1,5 +1,6 @@
 package com.bedrock.core.ws.server;
 
+import com.bedrock.testsupport.Waits;
 import com.bedrock.core.ws.protocol.WebSocketCloseStatus;
 import com.bedrock.core.ws.protocol.WebSocketFrameWriter;
 import com.bedrock.core.ws.protocol.WebSocketOpcode;
@@ -718,10 +719,7 @@ public class BedrockWebSocketRawFrameTest {
                 establishHandshake(socketB, server.getPort(), "/concurrency-interleave");
 
                 // Wait briefly for both virtual threads to complete registration in the registry
-                long deadline = System.currentTimeMillis() + 3000;
-                while (server.getSessionRegistry().size() < 2 && System.currentTimeMillis() < deadline) {
-                    Thread.sleep(10);
-                }
+                Waits.eventually(() -> server.getSessionRegistry().size() >= 2, "both sessions must register");
                 assertEquals(2, server.getSessionRegistry().size(), "Both sessions must be registered");
 
                 BedrockWebSocketSession sessionA = null;

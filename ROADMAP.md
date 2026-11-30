@@ -92,8 +92,10 @@ Nossa trilha é desenhada para acompanhar a curva real de aprendizado de um dese
 - **Pool JDBC opcional:** `BedrockJdbc.pooled(...)` implementa um pool limitado em ~100 linhas. O padrão `BedrockJdbc.of(...)` continua abrindo uma conexão por operação, para que o ciclo de vida fique visível.
   - *Conceito Ensinado:* Semáforos, reuso de conexões por `Proxy` e validação antes de reutilizar.
 
-### 🔜 Pendências
-- **Testes:** alguns testes ainda usam `Thread.sleep`, e os testes do exemplo gravam `bedrock.db` no diretório de execução.
+### ✅ Higiene de testes (concluído)
+- Nenhum teste usa `Thread.sleep` com tempo fixo: as esperas são limitadas por prazo (`Waits.eventually`) e falham com mensagem clara.
+- Os testes do exemplo usam um banco SQLite temporário; `bedrock.db` não é mais criado durante os testes.
+  - *Conceito Ensinado:* Testes assíncronos devem esperar por um estado, não por um tempo, e testes não devem tocar dados do desenvolvedor.
 
 ---
 
@@ -102,8 +104,8 @@ Nossa trilha é desenhada para acompanhar a curva real de aprendizado de um dese
 
 - [ ] **Autenticação via Token (JWT Nativo):** Gerador e validador de tokens JWT (RFC 7519) utilizando as APIs criptográficas nativas do JDK (`java.security`).
   - *Conceito Ensinado:* Assinatura digital (HMAC-SHA256), cabeçalhos de autorização `Bearer` e proteção de recursos.
-- [ ] **Rate Limiter Nativo:** Controle de vazão de requisições por IP.
-  - *Conceito Ensinado:* Primitivas de concorrência do `java.util.concurrent` (`Semaphore`, `ReentrantLock` e algoritmo Token Bucket).
+- [x] **Rate Limiter Nativo:** Controle de vazão de requisições por IP, com Token Bucket (`app.rateLimit(capacidade, porSegundo)`), respostas 429 com `Retry-After`, e limpeza de chaves ociosas para limitar a memória.
+  - *Conceito Ensinado:* Primitivas de concorrência do `java.util.concurrent` (`ReentrantLock` por balde, `Semaphore`) e o algoritmo Token Bucket. O relógio é injetável, então os testes não dependem de `sleep`.
 
 ---
 

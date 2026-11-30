@@ -39,6 +39,14 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class ChatWebSocketM4ChallengerTest {
 
+    @org.junit.jupiter.api.io.TempDir
+    java.nio.file.Path tempDir;
+
+    /** A fresh SQLite file per test, so the developer's bedrock.db is never touched. */
+    private String dbUrl() {
+        return "jdbc:sqlite:" + tempDir.resolve("test.db").toAbsolutePath();
+    }
+
     private static final int TIMEOUT_SECONDS = 5;
 
     private record TestClient(WebSocket webSocket, BlockingQueue<String> messages, CountDownLatch openLatch,
@@ -103,7 +111,7 @@ public class ChatWebSocketM4ChallengerTest {
     @Test
     @DisplayName("Challenge 1: HTTP and WebSocket servers coexist on separate ports and handle concurrent traffic")
     void testDualServerCoexistenceConcurrentTraffic() throws Exception {
-        try (BedrockApp app = Application.createApp(0, 0)) {
+        try (BedrockApp app = Application.createApp(0, 0, dbUrl())) {
             app.start();
 
             int httpPort = app.getPort();
@@ -156,7 +164,7 @@ public class ChatWebSocketM4ChallengerTest {
     @Test
     @DisplayName("Challenge 2: GET /chat dynamically resolves WebSocket port and client connects using injected port")
     void testHtmlChatPagePortResolutionAndConnection() throws Exception {
-        try (BedrockApp app = Application.createApp(0, 0)) {
+        try (BedrockApp app = Application.createApp(0, 0, dbUrl())) {
             app.start();
 
             int httpPort = app.getPort();
@@ -328,7 +336,7 @@ public class ChatWebSocketM4ChallengerTest {
     @Test
     @DisplayName("Challenge 4: app.stop() cleanly closes multiple connected clients with status 1001 and releases ports")
     void testAppStopNotifiesAllClientsWithClose1001AndReleasesPort() throws Exception {
-        BedrockApp app = Application.createApp(0, 0);
+        BedrockApp app = Application.createApp(0, 0, dbUrl());
         app.start();
 
         int httpPort = app.getPort();

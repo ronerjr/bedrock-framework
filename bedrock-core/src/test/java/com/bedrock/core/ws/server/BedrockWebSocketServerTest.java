@@ -1,5 +1,6 @@
 package com.bedrock.core.ws.server;
 
+import com.bedrock.testsupport.Waits;
 import com.bedrock.core.ws.protocol.WebSocketCloseStatus;
 import com.bedrock.core.ws.protocol.WebSocketFrameWriter;
 import com.bedrock.core.ws.protocol.WebSocketOpcode;
@@ -937,10 +938,7 @@ public class BedrockWebSocketServerTest {
 
             WebSocketSessionRegistry registry = server.getSessionRegistry();
             // Wait for both sessions to be registered
-            long start = System.currentTimeMillis();
-            while (registry.size() < 2 && System.currentTimeMillis() - start < 3000) {
-                Thread.sleep(50);
-            }
+            Waits.eventually(() -> registry.size() >= 2, "both sessions must register");
             assertEquals(2, registry.size());
 
             List<BedrockWebSocketSession> sessionList = new ArrayList<>(registry.getAll());
@@ -1037,10 +1035,7 @@ public class BedrockWebSocketServerTest {
             ws.sendClose(WebSocket.NORMAL_CLOSURE, "Bye").get(3, TimeUnit.SECONDS);
 
             // Wait briefly for onClose
-            long start = System.currentTimeMillis();
-            while (endpoint.closeCount.get() == 0 && System.currentTimeMillis() - start < 3000) {
-                Thread.sleep(50);
-            }
+            Waits.eventually(() -> endpoint.closeCount.get() > 0, "onClose should be invoked");
             assertEquals(1, endpoint.closeCount.get(), "onClose should be invoked");
         }
     }

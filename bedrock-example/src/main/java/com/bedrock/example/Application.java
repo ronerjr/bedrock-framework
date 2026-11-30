@@ -17,6 +17,22 @@ public class Application {
      * @return Fully configured BedrockApp instance.
      */
     public static BedrockApp createApp(int httpPort, int wsPort) {
+        return createApp(httpPort, wsPort, DEFAULT_DB_URL);
+    }
+
+    /** Default database for the runnable example: a file in the working directory. */
+    public static final String DEFAULT_DB_URL = "jdbc:sqlite:bedrock.db";
+
+    /**
+     * Creates the example application with an explicit database. Tests pass a temporary file so
+     * they never touch the developer's {@code bedrock.db}.
+     *
+     * @param httpPort HTTP port (0 for ephemeral).
+     * @param wsPort   WebSocket port (0 for ephemeral, negative to disable WebSockets).
+     * @param jdbcUrl  JDBC URL of the SQLite database to use.
+     * @return The configured, not yet started, application.
+     */
+    public static BedrockApp createApp(int httpPort, int wsPort, String jdbcUrl) {
         BedrockApp app = BedrockApp.create(httpPort);
         
         // 1. Before Middleware: Intercepts before the Handler
@@ -34,7 +50,7 @@ public class Application {
 
         // 4. Persistence Setup (V1.3 - Zero-Dependency JDBC):
         // Configure BedrockJdbc with a local SQLite database file ("bedrock.db")
-        BedrockJdbc db = BedrockJdbc.of("jdbc:sqlite:bedrock.db");
+        BedrockJdbc db = BedrockJdbc.of(jdbcUrl);
         app.registerInstance(BedrockJdbc.class, db);
 
         // Seed initial data if database is brand new

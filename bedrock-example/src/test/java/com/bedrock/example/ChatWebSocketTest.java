@@ -42,6 +42,14 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class ChatWebSocketTest {
 
+    @org.junit.jupiter.api.io.TempDir
+    java.nio.file.Path tempDir;
+
+    /** A fresh SQLite file per test, so the developer's bedrock.db is never touched. */
+    private String dbUrl() {
+        return "jdbc:sqlite:" + tempDir.resolve("test.db").toAbsolutePath();
+    }
+
     private static final int TIMEOUT_SECONDS = 5;
 
     /**
@@ -371,7 +379,7 @@ public class ChatWebSocketTest {
     @Test
     @DisplayName("Scenario 8: HTTP GET /chat serves ChatPlayground HTML with 200 OK via Application.createApp")
     void testChatPlaygroundHtmlRouteServedViaHttp() throws Exception {
-        try (BedrockApp app = Application.createApp(0, 0)) {
+        try (BedrockApp app = Application.createApp(0, 0, dbUrl())) {
             app.start();
 
             int httpPort = app.getPort();

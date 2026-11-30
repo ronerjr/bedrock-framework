@@ -1,5 +1,6 @@
 package com.bedrock.core;
 
+import com.bedrock.testsupport.Waits;
 import com.bedrock.core.ws.annotation.BedrockSocket;
 import com.bedrock.core.ws.annotation.OnClose;
 import com.bedrock.core.ws.annotation.OnError;
@@ -470,9 +471,7 @@ public class BedrockAppWebSocketAdversarialTest {
 
             NoArgsCloseSocket socket = app.getContainer().getBean(NoArgsCloseSocket.class);
             // Allow virtual thread to process close
-            for (int i = 0; i < 50 && !socket.closed.get(); i++) {
-                Thread.sleep(50);
-            }
+            Waits.eventually(() -> socket.closed.get(), "condition not reached within 2.5 s");
             assertTrue(socket.closed.get(), "@OnClose with zero arguments must be triggered");
         }
     }
@@ -537,9 +536,7 @@ public class BedrockAppWebSocketAdversarialTest {
             ws.sendText("TRIGGER", true).get(5, TimeUnit.SECONDS);
 
             NoArgsErrorSocket socket = app.getContainer().getBean(NoArgsErrorSocket.class);
-            for (int i = 0; i < 50 && !socket.errorTriggered.get(); i++) {
-                Thread.sleep(50);
-            }
+            Waits.eventually(() -> socket.errorTriggered.get(), "condition not reached within 2.5 s");
             assertTrue(socket.errorTriggered.get(), "@OnError with 0 args must be triggered");
 
             ws.sendClose(WebSocket.NORMAL_CLOSURE, "Done").get(5, TimeUnit.SECONDS);
@@ -559,9 +556,7 @@ public class BedrockAppWebSocketAdversarialTest {
                     .get(5, TimeUnit.SECONDS);
 
             NoArgsOpenSocket socket = app.getContainer().getBean(NoArgsOpenSocket.class);
-            for (int i = 0; i < 50 && !socket.openTriggered.get(); i++) {
-                Thread.sleep(50);
-            }
+            Waits.eventually(() -> socket.openTriggered.get(), "condition not reached within 2.5 s");
             assertTrue(socket.openTriggered.get(), "@OnOpen with 0 args must be triggered");
 
             ws.sendClose(WebSocket.NORMAL_CLOSURE, "Done").get(5, TimeUnit.SECONDS);
@@ -610,9 +605,7 @@ public class BedrockAppWebSocketAdversarialTest {
                     }).get(5, TimeUnit.SECONDS);
 
             PrivateMethodsSocket socket = app.getContainer().getBean(PrivateMethodsSocket.class);
-            for (int i = 0; i < 50 && !socket.opened.get(); i++) {
-                Thread.sleep(50);
-            }
+            Waits.eventually(() -> socket.opened.get(), "condition not reached within 2.5 s");
             assertTrue(socket.opened.get(), "Private @OnOpen should be invoked");
 
             ws.sendText("SecretMessage", true).get(5, TimeUnit.SECONDS);
@@ -848,9 +841,7 @@ public class BedrockAppWebSocketAdversarialTest {
 
             // Verify registry cleans up sessions
             WebSocketSessionRegistry registry = app.getWebSocketServer().getSessionRegistry();
-            for (int i = 0; i < 50 && registry.size() > 0; i++) {
-                Thread.sleep(50);
-            }
+            Waits.eventually(() -> !(registry.size() > 0), "condition not reached within 2.5 s");
             assertEquals(0, registry.size(), "All sessions must be unregistered from session registry");
         }
     }

@@ -20,6 +20,14 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Regression tests for the example app hardening: REST validation, CORS, chat spoofing and limits. */
 class ExampleHardeningTest {
 
+    @org.junit.jupiter.api.io.TempDir
+    java.nio.file.Path tempDir;
+
+    /** A fresh SQLite file per test, so the developer's bedrock.db is never touched. */
+    private String dbUrl() {
+        return "jdbc:sqlite:" + tempDir.resolve("test.db").toAbsolutePath();
+    }
+
     /** Minimal session double: records every text frame the chat sends to it. */
     private static final class RecordingSession {
         final String id;
@@ -113,7 +121,7 @@ class ExampleHardeningTest {
 
     @Test
     void emptyOrInvalidBodiesAreClientErrorsNotServerErrors() throws Exception {
-        try (BedrockApp app = Application.createApp(0, -1)) {
+        try (BedrockApp app = Application.createApp(0, -1, dbUrl())) {
             app.start();
             int port = app.getPort();
 
@@ -127,7 +135,7 @@ class ExampleHardeningTest {
 
     @Test
     void apiDoesNotAdvertiseWildcardCors() throws Exception {
-        try (BedrockApp app = Application.createApp(0, -1)) {
+        try (BedrockApp app = Application.createApp(0, -1, dbUrl())) {
             app.start();
             HttpResponse<String> r = call(app.getPort(), "GET", "/api/ping", null);
             assertTrue(r.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
