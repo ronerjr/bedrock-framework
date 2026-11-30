@@ -4,6 +4,7 @@ import com.bedrock.core.ws.annotation.BedrockSocket;
 import com.bedrock.core.ws.server.BedrockWebSocketServer;
 import com.bedrock.core.ws.server.WebSocketEndpointScanner;
 import com.bedrock.exception.BedrockException;
+import com.bedrock.exception.BedrockPayloadTooLargeException;
 import com.bedrock.exception.BedrockValidationException;
 import com.bedrock.ioc.BedrockContainer;
 import com.bedrock.web.*;
@@ -51,6 +52,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class BedrockApp implements AutoCloseable {
 
+    private final String host;
     private final int port;
     private final Router router;
     private final BedrockContainer container;
@@ -65,7 +67,8 @@ public class BedrockApp implements AutoCloseable {
     private HttpServer httpServer = null;
     private final AtomicBoolean running = new AtomicBoolean(false);
 
-    private BedrockApp(int port) {
+    private BedrockApp(String host, int port) {
+        this.host = (host == null || host.isBlank()) ? DEFAULT_HOST : host.trim();
         this.port = port;
         this.router = new Router();
         this.container = new BedrockContainer();
@@ -76,14 +79,34 @@ public class BedrockApp implements AutoCloseable {
     }
 
     /**
-     * Creates a new server instance on the specified HTTP port.
-     * Use port 0 for an ephemeral OS-allocated port.
+     * Default bind address. Bedrock listens on the loopback interface only, so a freshly
+     * started app (including its {@code /bedrock/ui} playground) is not reachable from the
+     * network until you opt in with {@link #create(String, int)}.
+     */
+    public static final String DEFAULT_HOST = "127.0.0.1";
+
+    /**
+     * Creates a new server instance on the specified HTTP port, bound to {@link #DEFAULT_HOST}
+     * (loopback only). Use port 0 for an ephemeral OS-allocated port.
      *
      * @param port HTTP port number (0 for dynamic ephemeral port).
      * @return A new BedrockApp instance.
      */
     public static BedrockApp create(int port) {
-        return new BedrockApp(port);
+        return new BedrockApp(DEFAULT_HOST, port);
+    }
+
+    /**
+     * Creates a new server instance bound to an explicit host address.
+     * Use {@code "0.0.0.0"} to accept connections from every network interface
+     * (for example, inside a container). Only do this when you understand the exposure.
+     *
+     * @param host Bind address (e.g. {@code "127.0.0.1"}, {@code "0.0.0.0"}).
+     * @param port HTTP port number (0 for dynamic ephemeral port).
+     * @return A new BedrockApp instance.
+     */
+    public static BedrockApp create(String host, int port) {
+        return new BedrockApp(host, port);
     }
 
     /**
@@ -113,7 +136,7 @@ public class BedrockApp implements AutoCloseable {
         }
 
         this.wsPort = port;
-        this.webSocketServer = new BedrockWebSocketServer(port);
+        this.webSocketServer = new BedrockWebSocketServer(this.host, port);
         BedrockLogger.info("SYSTEM", "WebSockets configured on port " + port);
 
         // Bind any @BedrockSocket classes queued before enableWebSockets was called
@@ -277,6 +300,18 @@ public class BedrockApp implements AutoCloseable {
                     break;
                 }
             }
+        }
+
+        // 2a. Oversized request body -> 413 Payload Too Large
+        if (cause instanceof BedrockPayloadTooLargeException tooLarge) {
+            Map<String, Object> problem = new LinkedHashMap<>();
+            problem.put("type", "https://bedrock.dev/errors/payload-too-large");
+            problem.put("title", "Payload Too Large");
+            problem.put("status", 413);
+            problem.put("detail", tooLarge.getMessage());
+            problem.put("maxBytes", tooLarge.getMaxBytes());
+            ctx.status(413).json(problem);
+            return;
         }
 
         // 2. Default BedrockValidationException handler -> 400 Bad Request
@@ -453,7 +488,7 @@ public class BedrockApp implements AutoCloseable {
 
         try {
             // 1. Start Native HTTP Server
-            httpServer = HttpServer.create(new InetSocketAddress(port), 0);
+            httpServer = HttpServer.create(new InetSocketAddress(host, port), 0);
             httpServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
 
             httpServer.createContext("/", exchange -> {

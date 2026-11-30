@@ -108,13 +108,13 @@ public class BedrockWebSocketServer implements AutoCloseable {
     private volatile int boundPort;
 
     /**
-     * Creates a WebSocket server configured for localhost and the specified port.
-     * Use port 0 for an ephemeral port dynamically assigned by the OS.
+     * Creates a WebSocket server bound to the loopback interface ({@code 127.0.0.1}) and the
+     * specified port. Use port 0 for an ephemeral port dynamically assigned by the OS.
      *
      * @param port Port number (0 for ephemeral).
      */
     public BedrockWebSocketServer(int port) {
-        this("0.0.0.0", port);
+        this("127.0.0.1", port);
     }
 
     /**
@@ -124,7 +124,7 @@ public class BedrockWebSocketServer implements AutoCloseable {
      * @param port Port number (0 for ephemeral).
      */
     public BedrockWebSocketServer(String host, int port) {
-        this.host = (host == null || host.isBlank()) ? "0.0.0.0" : host.trim();
+        this.host = (host == null || host.isBlank()) ? "127.0.0.1" : host.trim();
         this.configuredPort = port;
         this.boundPort = port;
         this.clientHandler = new WebSocketClientHandler(this.routes, this.sessionRegistry);
@@ -204,6 +204,15 @@ public class BedrockWebSocketServer implements AutoCloseable {
             p = p.substring(0, p.length() - 1);
         }
         return p;
+    }
+
+    /**
+     * Returns the configured bind address (e.g. {@code "127.0.0.1"}).
+     *
+     * @return Bind host string.
+     */
+    public String getHost() {
+        return host;
     }
 
     /**

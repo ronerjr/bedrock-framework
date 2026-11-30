@@ -1,5 +1,6 @@
 package com.bedrock.core;
 
+import com.bedrock.exception.BedrockPayloadTooLargeException;
 import com.bedrock.exception.BedrockValidationException;
 import com.sun.net.httpserver.HttpExchange;
 
@@ -24,6 +25,9 @@ import java.util.Map;
  * This allows AfterMiddlewares to modify headers before the final flush() writes to the stream.
  */
 public class Context {
+
+    /** Maximum accepted request body size in bytes (1 MB). */
+    public static final long MAX_BODY_BYTES = 1024L * 1024L;
     private final HttpExchange exchange;
     private final Map<String, String> pathParams;
     
@@ -40,9 +44,23 @@ public class Context {
 
     // --- Data Reading ---
     
+    /**
+     * Reads the request body as UTF-8 text, refusing bodies larger than {@link #MAX_BODY_BYTES}.
+     *
+     * <p>The read is bounded: at most {@code MAX_BODY_BYTES + 1} bytes are ever held in memory,
+     * so a client cannot exhaust the heap by sending an arbitrarily large body (with or without
+     * a {@code Content-Length} header).</p>
+     *
+     * @return The body text.
+     * @throws BedrockPayloadTooLargeException If the body exceeds {@link #MAX_BODY_BYTES} (HTTP 413).
+     */
     public String body() {
         try (InputStream is = exchange.getRequestBody()) {
-            return new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            byte[] bytes = is.readNBytes((int) MAX_BODY_BYTES + 1);
+            if (bytes.length > MAX_BODY_BYTES) {
+                throw new BedrockPayloadTooLargeException(MAX_BODY_BYTES);
+            }
+            return new String(bytes, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new RuntimeException("Error reading request body", e);
         }
