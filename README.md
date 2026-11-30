@@ -40,7 +40,7 @@ Add the core dependency to your project's `pom.xml`:
 <dependency>
     <groupId>io.github.ronerjr</groupId>
     <artifactId>bedrock-core</artifactId>
-    <version>2.1.0</version>
+    <version>3.0.0</version>
 </dependency>
 ```
 
@@ -190,6 +190,7 @@ Bedrock is secure by default. Each limit below can be changed explicitly:
 | WebSocket handshake / idle timeout | 10 s to complete the upgrade; 5 min without inbound bytes | `app.getWebSocketServer().setTimeouts(handshake, idle)` |
 | WebSocket browser origins | Same host name as the endpoint (any port); anything else gets HTTP 403 | `app.getWebSocketServer().allowOrigins("https://app.example")` |
 | WebSocket slow consumers | A client more than 1024 frames behind is closed; broadcasts never wait for it | Built in |
+| Authentication (JWT HS256) | Off; `app.requireJwt(secret, "/api/")` protects a path prefix with 401 for missing or invalid tokens | Load the secret (≥ 32 bytes) from an environment variable. Educational implementation: see the note in `JwtCodec` |
 | Request rate per client IP | Off | `app.rateLimit(20, 5)`: bursts of 20, then 5 requests per second; refused requests get 429 with `Retry-After` |
 | Developer tools (`/bedrock/ui`, `/bedrock/api/routes`) | Enabled | `app.devTools(false)` returns 404 for both routes |
 

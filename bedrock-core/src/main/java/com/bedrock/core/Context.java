@@ -36,6 +36,7 @@ public class Context {
     private Object responseBody = null;
     private String contentType = "application/json";
     private final Map<String, String> responseHeaders = new HashMap<>();
+    private Map<String, Object> claims;
 
     public Context(HttpExchange exchange, Map<String, String> pathParams) {
         this.exchange = exchange;
@@ -193,6 +194,30 @@ public class Context {
 
     public String path() {
         return exchange.getRequestURI().getPath();
+    }
+
+    /**
+     * The first value of a request header, matched case-insensitively by the JDK.
+     *
+     * @param name Header name, e.g. {@code Authorization}.
+     * @return The value, or null if the header is absent.
+     */
+    public String header(String name) {
+        return exchange.getRequestHeaders().getFirst(name);
+    }
+
+    /**
+     * Verified JWT claims for this request, set by {@code app.requireJwt(...)}. Null when no token was checked.
+     *
+     * @return The claims, or null.
+     */
+    public Map<String, Object> claims() {
+        return claims;
+    }
+
+    /** Sets the verified claims. Used by authentication middleware. */
+    public void setClaims(Map<String, Object> claims) {
+        this.claims = claims;
     }
 
     public String method() {

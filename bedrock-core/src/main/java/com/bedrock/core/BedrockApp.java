@@ -4,7 +4,10 @@ import com.bedrock.core.ws.annotation.BedrockSocket;
 import com.bedrock.core.ws.server.BedrockWebSocketServer;
 import com.bedrock.core.ws.server.WebSocketEndpointScanner;
 import com.bedrock.exception.BedrockException;
+import com.bedrock.exception.BedrockAuthException;
 import com.bedrock.exception.BedrockPayloadTooLargeException;
+import com.bedrock.core.security.JwtCodec;
+import java.time.Instant;
 import com.bedrock.exception.BedrockRateLimitedException;
 import com.bedrock.core.ratelimit.RateLimiter;
 import com.bedrock.exception.BedrockValidationException;
@@ -350,6 +353,33 @@ public class BedrockApp implements AutoCloseable {
         });
     }
 
+    /**
+     * Requires a valid HS256 JWT in {@code Authorization: Bearer <token>} for every request whose path
+     * starts with {@code pathPrefix}. On success the claims are available as {@link Context#claims()}.
+     *
+     * <p>Load the secret from configuration or an environment variable, never from source code. It must be
+     * at least 32 bytes. Requests without a valid token receive HTTP 401 with a {@code WWW-Authenticate} challenge.</p>
+     *
+     * @param secret     The signing key (at least 32 bytes).
+     * @param pathPrefix Only paths starting with this prefix are protected, e.g. {@code /api/}. Use {@code /} for all.
+     * @return This BedrockApp instance for fluent chaining.
+     */
+    public BedrockApp requireJwt(byte[] secret, String pathPrefix) {
+        JwtCodec.requireStrongSecret(secret.clone());
+        byte[] key = secret.clone();
+        String prefix = Objects.requireNonNull(pathPrefix, "pathPrefix");
+        return before(ctx -> {
+            if (!ctx.path().startsWith(prefix)) {
+                return;
+            }
+            String header = ctx.header("Authorization");
+            if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                throw new BedrockAuthException("Missing 'Authorization: Bearer' header.");
+            }
+            ctx.setClaims(JwtCodec.verify(header.substring(7).trim(), key, Instant.now()));
+        });
+    }
+
     public BedrockApp before(Middleware middleware) {
         router.before(middleware);
         return this;
@@ -404,6 +434,19 @@ public class BedrockApp implements AutoCloseable {
         }
 
         // 2a. Oversized request body -> 413 Payload Too Large
+        if (cause instanceof BedrockAuthException auth) {
+            // Generic detail on purpose: the reason would tell an attacker what to fix in a forged token
+            ctx.setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"");
+            BedrockLogger.warn("AUTH", "Rejected request: " + auth.getReason());
+            Map<String, Object> problem = new LinkedHashMap<>();
+            problem.put("type", "https://bedrock.dev/errors/unauthorized");
+            problem.put("title", "Unauthorized");
+            problem.put("status", 401);
+            problem.put("detail", "Missing or invalid bearer token.");
+            ctx.status(401).json(problem);
+            return;
+        }
+
         if (cause instanceof BedrockRateLimitedException limited) {
             ctx.setHeader("Retry-After", String.valueOf(limited.getRetryAfterSeconds()));
             Map<String, Object> problem = new LinkedHashMap<>();

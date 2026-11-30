@@ -4,7 +4,11 @@ All notable changes to Bedrock Java are documented here. This project follows
 [Semantic Versioning](https://semver.org/). Versions before 2.0.0 were educational
 milestones; 2.0.0 is the first release with a deliberate security posture.
 
-## [Unreleased]
+## [3.0.0] - Rate limiting and test hygiene
+
+Version 3.0.0 is the first release of the 3.x line. It adds the rate limiter from the roadmap's v3.0 and the
+work that followed the 2.1.0 release. The breaking change below is the one that matters for upgrades.
+
 
 ### Breaking changes
 
@@ -14,6 +18,11 @@ milestones; 2.0.0 is the first release with a deliberate security posture.
 
 ### Added
 
+- JWT authentication (HS256), implemented from first principles and marked educational:
+  `JwtCodec.sign/verify`, and `app.requireJwt(secret, "/api/")` for a path prefix. The signature is
+  checked in constant time; only HS256 is accepted (no `none`); `exp` and `nbf` are enforced; the secret
+  must be at least 32 bytes. Failures return a generic HTTP 401 with `WWW-Authenticate: Bearer`.
+  Verified claims are available as `ctx.claims()`, and `ctx.header(name)` reads request headers.
 - Token-bucket rate limiter: `app.rateLimit(capacity, refillPerSecond)` limits each client IP. Refused
   requests get HTTP 429 with a `Retry-After` header. The limiter is keyed on the TCP peer address and
   ignores `X-Forwarded-For`, which clients can forge. Behind a proxy, enforce the limit at the proxy.

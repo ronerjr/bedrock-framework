@@ -102,8 +102,9 @@ Nossa trilha é desenhada para acompanhar a curva real de aprendizado de um dese
 ## 🛡️ Versão 3.0 - *Segurança Prática*
 *Foco: Proteger rotas e autenticar usuários sem a complexidade do Spring Security.*
 
-- [ ] **Autenticação via Token (JWT Nativo):** Gerador e validador de tokens JWT (RFC 7519) utilizando as APIs criptográficas nativas do JDK (`java.security`).
+- [x] **Autenticação via Token (JWT Nativo):** Gerador e validador de tokens JWT (RFC 7519) utilizando as APIs criptográficas nativas do JDK (`java.security`).
   - *Conceito Ensinado:* Assinatura digital (HMAC-SHA256), cabeçalhos de autorização `Bearer` e proteção de recursos.
+  - *Aviso:* implementação educacional, sem revisão de segurança independente. Em produção, use uma biblioteca mantida e um cofre de chaves.
 - [x] **Rate Limiter Nativo:** Controle de vazão de requisições por IP, com Token Bucket (`app.rateLimit(capacidade, porSegundo)`), respostas 429 com `Retry-After`, e limpeza de chaves ociosas para limitar a memória.
   - *Conceito Ensinado:* Primitivas de concorrência do `java.util.concurrent` (`ReentrantLock` por balde, `Semaphore`) e o algoritmo Token Bucket. O relógio é injetável, então os testes não dependem de `sleep`.
 
