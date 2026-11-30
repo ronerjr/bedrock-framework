@@ -14,6 +14,10 @@ milestones; 2.0.0 is the first release with a deliberate security posture.
 
 ### Added
 
+- Token-bucket rate limiter: `app.rateLimit(capacity, refillPerSecond)` limits each client IP. Refused
+  requests get HTTP 429 with a `Retry-After` header. The limiter is keyed on the TCP peer address and
+  ignores `X-Forwarded-For`, which clients can forge. Behind a proxy, enforce the limit at the proxy.
+- `Context.remoteAddress()`, the peer IP address.
 - `BedrockBindable`: the opt-in annotation above.
 - `BedrockJdbc.pooled(url, size)`: an opt-in bounded connection pool (`ConnectionPool`), written in
   about 100 lines so students can read it. `BedrockJdbc.of(url)` keeps one connection per operation.
