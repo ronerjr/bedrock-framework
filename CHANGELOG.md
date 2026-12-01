@@ -6,6 +6,12 @@ milestones; 2.0.0 is the first release with a deliberate security posture.
 
 ## [3.0.1] - 2026-12-01
 
+### Added
+
+- `BedrockApp.acceptBacklog(int)` sets the size of the HTTP accept queue. It must be called before `start()`.
+  `BedrockApp.getAcceptBacklog()` returns the current value.
+- `BedrockApp.DEFAULT_ACCEPT_BACKLOG` (1024).
+
 ### Fixed
 
 - **HTTP accept backlog.** `BedrockApp` created its `HttpServer` with backlog 0, so the JDK's small default queue

@@ -1,7 +1,7 @@
 # ADR 002: Uma thread virtual por requisição HTTP
 
 - **Status:** Aceito (registro retroativo)
-- **Versão de referência:** 3.0.0
+- **Versão de referência:** 3.0.1 (a seção 5 descreve a correção feita nessa versão)
 - **Relacionada:** [ADR 001](0001-websockets-rfc6455-nio-virtual-threads.md)
 
 ---
