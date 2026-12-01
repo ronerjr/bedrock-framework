@@ -16,11 +16,13 @@ import java.util.*;
  * 2. Serialization: Uses Reflection to inspect Records, POJOs, Maps, and Iterables to produce
  *    valid JSON strings.
  *
- * ⚠️ KNOWN LIMITATIONS:
- * - No recursion depth limit: Deep nesting (>1000 levels) may cause StackOverflowError
- * - Number precision: Values beyond Long.MAX_VALUE silently degrade to Double, losing precision
- * - POJO deserialization requires a no-arg constructor (checked at runtime)
- * - Unicode escape handling does not validate surrogate pair correctness
+ * KNOWN LIMITATIONS:
+ * - Nesting depth is capped at 128 levels on both parsing and serialization (MAX_NESTING_DEPTH,
+ *   MAX_SERIALIZATION_DEPTH). Deeper input is rejected with HTTP 400 or an exception.
+ * - Integers beyond Long.MAX_VALUE become Double without a warning, so the value loses precision.
+ *   Lab 02 (labs/lab-02-json-roundtrip) shows the case.
+ * - POJO binding requires @BedrockBindable and a no-arg constructor (checked at runtime).
+ * - Unicode escapes are decoded without validating surrogate pairs: a lone \uD83D is accepted.
  */
 public final class BedrockJson {
 
