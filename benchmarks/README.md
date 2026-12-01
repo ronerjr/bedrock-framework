@@ -54,13 +54,21 @@ java -cp "target/classes:$(cat target/cp.txt)" com.bedrock.bench.MemoryProbe pla
 
 Allocation includes the client, which is the same code for all three. It is not a measure of server memory.
 
-**Read the `bedrock` row with care.** `BedrockApp` creates its `HttpServer` with backlog `0`. The JDK then uses a
-small default queue for pending connections. A burst of 500 connections overflows it, the extra connections wait
-for TCP retransmission, and the batch takes a multiple of about one second. The two raw servers use backlog
-`1024`, so the executor is the only difference between them. With backlog `1024` on the same handler, the batch
-takes about 100 ms on `virtual` and about 160 ms on `platform200` in the JMH run, as in the table.
+**The `bedrock` row was measured with a fix.** Before the fix, `BedrockApp` created its `HttpServer` with backlog
+`0`. The JDK's small default queue overflowed under a burst of 500 connections, the extra connections waited for
+TCP retransmission, and the batch took a multiple of about one second. The row then read 1418 ± 1515 ms.
 
-This is a limitation of `BedrockApp`, not of virtual threads. It is tracked in ADR 002 (section 5).
+`BedrockApp` now defaults to backlog `1024` (`DEFAULT_ACCEPT_BACKLOG`), so the row above is the same executor
+with the same backlog as the raw servers: 95 ± 4 ms. This row was measured with the framework built from this
+repository, not with the `bedrock-core` 3.0.0 artifact. To reproduce it, put the built framework classes first on
+the classpath:
+
+```bash
+java -cp "../bedrock-core/target/classes:target/classes:$(cat target/cp.txt)" \
+    org.openjdk.jmh.Main ExecutorBenchmark -p server=bedrock -prof gc
+```
+
+See ADR 002, section 5.
 
 ### Memory with requests in flight
 

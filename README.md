@@ -293,7 +293,7 @@ Bedrock is secure by default. Each limit below can be changed explicitly:
 | WebSocket handshake / idle timeout | 10 s to complete the upgrade; 5 min without inbound bytes | `app.getWebSocketServer().setTimeouts(handshake, idle)` |
 | WebSocket browser origins | Same host name as the endpoint (any port); anything else gets HTTP 403 | `app.getWebSocketServer().allowOrigins("https://app.example")` |
 | WebSocket slow consumers | A client more than 1024 frames behind is closed; broadcasts never wait for it | Built in |
-| HTTP accept backlog | 0 (the JDK's small default queue). A burst of hundreds of simultaneous connections waits for TCP retransmission, adding about 1 s per round. Known limitation, see [ADR 002](docs/adr/0002-threads-virtuais-por-requisicao.md) | Not configurable yet |
+| HTTP accept backlog (pending connections) | 1024 from the next release (`BedrockApp.DEFAULT_ACCEPT_BACKLOG`); 3.0.0 uses the JDK's small default. A small queue makes a burst wait for TCP retransmission, about 1 s per round; see [ADR 002](docs/adr/0002-threads-virtuais-por-requisicao.md) | `app.acceptBacklog(n)`, before `app.start()` |
 | Authentication (JWT HS256) | Off; `app.requireJwt(secret, "/api/")` protects a path prefix with 401 for missing or invalid tokens | Load the secret (≥ 32 bytes) from an environment variable. Educational implementation: see the note in `JwtCodec` |
 | Request rate per client IP | Off | `app.rateLimit(20, 5)`: bursts of 20, then 5 requests per second; refused requests get 429 with `Retry-After` |
 | Developer tools (`/bedrock/ui`, `/bedrock/api/routes`) | Enabled | `app.devTools(false)` returns 404 for both routes |
@@ -376,10 +376,10 @@ waiting 50 ms, on a 16-core machine (see [`benchmarks/README.md`](benchmarks/REA
 |--------|-----------------------|------------------------------------------|
 | Virtual thread per request (JDK `HttpServer`) | 97 ms ± 10 | 26 |
 | Fixed pool of 200 platform threads (JDK `HttpServer`) | 158 ms ± 6 | 225 |
-| `BedrockApp` as shipped in 3.0.0 | 1418 ms ± 1515 | not measured |
+| `BedrockApp` (backlog 1024) | 95 ms ± 4 | not measured |
 
-The `BedrockApp` row is not a measure of the executor. It uses the JDK's default accept backlog, which is what
-slows the batch. The two JDK rows use backlog 1024. See the table of limits above and
+All three rows use the same accept backlog (1024). Before that default was raised, `BedrockApp` took about
+1.4 s per batch, because the JDK's small default queue made the burst wait for TCP retransmission. See
 [ADR 002](docs/adr/0002-threads-virtuais-por-requisicao.md), section 5.
 
 Virtual threads remove the concurrency cap of a pool. They do not make CPU-bound code faster, and they do not

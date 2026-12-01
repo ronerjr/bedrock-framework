@@ -4,6 +4,20 @@ All notable changes to Bedrock Java are documented here. This project follows
 [Semantic Versioning](https://semver.org/). Versions before 2.0.0 were educational
 milestones; 2.0.0 is the first release with a deliberate security posture.
 
+## [Unreleased]
+
+### Fixed
+
+- **HTTP accept backlog.** `BedrockApp` created its `HttpServer` with backlog 0, so the JDK's small default queue
+  overflowed under bursts of a few hundred simultaneous connections. Each overflow waited for TCP
+  retransmission, about one second per round. The default is now 1024 (`BedrockApp.DEFAULT_ACCEPT_BACKLOG`),
+  and `app.acceptBacklog(n)` changes it before `start()`. Regression test:
+  `AcceptBacklogTest`. Releases up to 3.0.0 keep the old behavior.
+
+### Documentation
+
+- Case study: architecture and request diagrams, ADRs 002 to 004, and a JMH benchmark module (`benchmarks/`).
+
 ## [3.0.0] - Rate limiting and test hygiene
 
 Version 3.0.0 is the first release of the 3.x line. It adds the rate limiter from the roadmap's v3.0 and the

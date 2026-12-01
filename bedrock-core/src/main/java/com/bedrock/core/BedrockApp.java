@@ -57,8 +57,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class BedrockApp implements AutoCloseable {
 
+    /**
+     * Default size of the HTTP accept queue. The JDK's own default (0) is small enough that a burst of a few
+     * hundred simultaneous connections waits for TCP retransmission, which adds about a second per round.
+     */
+    public static final int DEFAULT_ACCEPT_BACKLOG = 1024;
+
     private final String host;
     private final int port;
+    private int acceptBacklog = DEFAULT_ACCEPT_BACKLOG;
     private final Router router;
     private final BedrockContainer container;
     private final Map<Class<? extends Throwable>, ErrorHandler<? extends Throwable>> errorHandlers = new LinkedHashMap<>();
@@ -152,6 +159,41 @@ public class BedrockApp implements AutoCloseable {
      */
     public boolean isExposeErrorDetails() {
         return exposeErrorDetails;
+    }
+
+    /**
+     * Sets how many TCP connections may wait to be accepted by the HTTP server. Connections beyond this queue
+     * are refused by the operating system and retried by the client after a delay. The default is
+     * {@link #DEFAULT_ACCEPT_BACKLOG}.
+     *
+     * <p>Must be called before {@link #start()}.</p>
+     *
+     * @param backlog Queue size, at least 1.
+     * @return This BedrockApp instance for fluent chaining.
+     * @throws BedrockException If the value is below 1, or the server is already running.
+     */
+    public BedrockApp acceptBacklog(int backlog) {
+        if (running.get()) {
+            throw new BedrockException(
+                    "acceptBacklog cannot change while the HTTP server is running.",
+                    "Call acceptBacklog(...) before app.start().");
+        }
+        if (backlog < 1) {
+            throw new BedrockException(
+                    "Invalid accept backlog: " + backlog + ".",
+                    "Use a value of at least 1. The default is " + DEFAULT_ACCEPT_BACKLOG + ".");
+        }
+        this.acceptBacklog = backlog;
+        return this;
+    }
+
+    /**
+     * Returns the accept queue size the HTTP server will use.
+     *
+     * @return The backlog passed to the JDK HTTP server.
+     */
+    public int getAcceptBacklog() {
+        return acceptBacklog;
     }
 
     /**
@@ -676,7 +718,7 @@ public class BedrockApp implements AutoCloseable {
         try {
             // 1. Start Native HTTP Server
             applyHttpTimeoutDefaults();
-            httpServer = HttpServer.create(new InetSocketAddress(host, port), 0);
+            httpServer = HttpServer.create(new InetSocketAddress(host, port), acceptBacklog);
             httpServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
 
             httpServer.createContext("/", exchange -> {

@@ -47,21 +47,23 @@ Benchmark JMH em `benchmarks/`, com 500 requisições simultâneas e handler que
 |----------|--------------------------------|
 | `HttpServer` + threads virtuais | 97 ± 10 ms |
 | `HttpServer` + pool fixo de 200 threads de plataforma | 158 ± 6 ms |
-| `BedrockApp` (como está hoje) | 1418 ± 1515 ms (ver a nota abaixo) |
+| `BedrockApp` (com backlog 1024, após a correção) | 95 ± 4 ms |
 
-Os dois primeiros usam backlog 1024. O `BedrockApp` usa backlog 0 (ver a seção 5), e por isso sua linha não
-mede o executor. Medição de memória com 500 requisições em espera: 26 threads de plataforma com threads
+Os três usam backlog 1024. Antes da correção, o `BedrockApp` usava backlog 0 e levava 1418 ± 1515 ms, o que
+mostrava o problema da seção 5, e não o executor. Medição de memória com 500 requisições em espera: 26 threads de plataforma com threads
 virtuais, e 225 com o pool de 200 (ver o README de `benchmarks/`).
 
-## 5. Problema conhecido
+## 5. Fila de aceitação (backlog)
 
-`BedrockApp.start()` cria o servidor com `HttpServer.create(endereço, 0)`. Com backlog 0, o JDK usa um valor
+`BedrockApp.start()` criava o servidor com `HttpServer.create(endereço, 0)`. Com backlog 0, o JDK usa um valor
 pequeno, e uma rajada de conexões simultâneas estoura a fila do TCP. As conexões que sobram esperam a
-retransmissão, e a latência sobe para múltiplos de 1 s. Medido: o mesmo lote de 500 requisições leva 1,1 a
-2,1 s no `BedrockApp` e cerca de 110 ms com backlog 1024 no mesmo handler.
+retransmissão, e a latência sobe para múltiplos de 1 s. Medido antes da correção: o lote de 500 requisições levou
+1,1 a 2,1 s no `BedrockApp`.
 
-Isso não é um problema do executor. Ele é um problema da configuração do servidor, e a correção é pequena
-(passar um backlog maior, configurável). Ainda não foi feita.
+Isso não era um problema do executor. Era da configuração do servidor. A correção: `DEFAULT_ACCEPT_BACKLOG = 1024`,
+com `app.acceptBacklog(n)` para trocar o valor antes de `start()`. Teste de regressão:
+`AcceptBacklogTest.burstOf500ConnectionsDoesNotStallOnTcpRetransmission`. Com o backlog 0 de volta, esse teste
+falha (2820 ms). Com 1024, o lote leva cerca de 95 ms.
 
 ## 6. Alternativas consideradas
 
