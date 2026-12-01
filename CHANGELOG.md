@@ -4,7 +4,7 @@ All notable changes to Bedrock Java are documented here. This project follows
 [Semantic Versioning](https://semver.org/). Versions before 2.0.0 were educational
 milestones; 2.0.0 is the first release with a deliberate security posture.
 
-## [Unreleased]
+## [3.0.1] - 2026-12-01
 
 ### Fixed
 
