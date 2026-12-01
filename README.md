@@ -323,6 +323,21 @@ BedrockApp.create("0.0.0.0", 8080)    // reachable from other machines
 ### 🧬 Graph-Based Dependency Injection
 The IoC (`BedrockContainer`) resolves dependencies recursively using Constructor Injection. It enforces immutability and features a cognitive shield: **Circular Dependency Detection**. If your beans depend on each other infinitely, Bedrock catches it and prevents a `StackOverflowError`.
 
+### ⛔ Stopping a request in a Before Middleware
+A `Middleware` stops a request by throwing an exception, not by writing an error response. Writing one and
+returning lets the Handler run, and its response overwrites yours:
+
+```java
+app.before(ctx -> {
+    if (ctx.header("Authorization") == null) {
+        throw new BedrockAuthException("Missing token.");   // stops the request: 401
+    }
+    // ctx.badRequest("...") and return would NOT stop it: the Handler still runs.
+});
+```
+
+Middlewares that only add data (a header, a request id) can return normally.
+
 ### 🛡️ State/Buffer Pattern & AfterMiddlewares
 The HTTP `Context` does not write directly to the network when you call `ctx.ok()`. It buffers the state. This allows powerful `AfterMiddlewares` to intercept the response and inject global headers (like CORS or `X-Powered-By`) right before flushing the bytes to the client.
 
