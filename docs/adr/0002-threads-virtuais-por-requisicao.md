@@ -18,7 +18,7 @@ uma leitura de disco. Nessas esperas, a thread não faz trabalho útil.
 ## 2. Decisão
 
 O executor é `Executors.newVirtualThreadPerTaskExecutor()`, em `BedrockApp.start()`
-(`bedrock-core/.../core/BedrockApp.java`, linha 680). Cada requisição ganha uma thread virtual própria. O código do
+(`bedrock-core/.../core/BedrockApp.java`, método `start()`). Cada requisição ganha uma thread virtual própria. O código do
 handler é síncrono e bloqueante, como em qualquer servidor de threads por requisição.
 
 Não há pool de tamanho fixo, e não há configuração para trocar o executor.
@@ -35,7 +35,7 @@ Não há pool de tamanho fixo, e não há configuração para trocar o executor.
 **Negativas**
 
 - Não há limite de concorrência. Uma rajada de requisições lentas pode abrir muitas conexões com o banco, e o
-  limite passa a ser o do próprio `BedrockJdbc.pooled(...)` (ADR 004, quando existir), ou o do banco.
+  limite passa a ser o do próprio `BedrockJdbc.pooled(...)`, quando usado, ou o do banco.
 - Threads virtuais não são um substituto para pool de conexões. Um pool de 10 conexões continua limitando as
   consultas em andamento a 10, e as threads extras ficam esperando.
 

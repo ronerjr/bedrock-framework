@@ -328,6 +328,7 @@ A `Middleware` stops a request by throwing an exception, not by writing an error
 returning lets the Handler run, and its response overwrites yours:
 
 ```java
+// import com.bedrock.exception.BedrockAuthException;
 app.before(ctx -> {
     if (ctx.header("Authorization") == null) {
         throw new BedrockAuthException("Missing token.");   // stops the request: 401

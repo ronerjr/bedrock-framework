@@ -29,8 +29,8 @@ import java.util.concurrent.TimeUnit;
  *       (o tamanho padrão de pool de muitos servidores tradicionais).</li>
  * </ul>
  *
- * <p>Nota: o {@code bedrock} cria o {@code HttpServer} com backlog 0, e isso aparece nos resultados
- * (ver a seção de resultados do README). Os outros dois servidores usam {@link #BACKLOG}.</p>
+ * <p>Os três servidores usam o mesmo backlog ({@link #BACKLOG}). Antes da correção do framework, o {@code bedrock}
+ * usava backlog 0, e o resultado dele dominava pela retransmissão TCP (ver o README de {@code benchmarks/}).</p>
  *
  * <p>O handler espera {@link #IO_MILLIS} ms, para simular um banco ou outro serviço. Sem essa espera, o
  * executor quase não importa. Cada operação do benchmark dispara {@link #CONCURRENCY} requisições ao mesmo
@@ -49,9 +49,9 @@ public class ExecutorBenchmark {
     static final int CONCURRENCY = 500;
 
     /**
-     * Fila de conexões pendentes dos servidores do JDK. Com o valor 0, o JDK usa um padrão pequeno, e um lote
-     * de 500 conexões simultâneas estoura essa fila: as conexões extras esperam a retransmissão do TCP (cerca de
-     * 1 s por rodada). Usamos 1024 para comparar só o executor. O {@code bedrock} não expõe essa opção e usa 0.
+     * Fila de conexões pendentes. Com o valor 0, o JDK usa um padrão pequeno, e um lote de 500 conexões
+     * simultâneas estoura essa fila: as conexões extras esperam a retransmissão do TCP (cerca de 1 s por rodada).
+     * Usamos 1024 nos três servidores, para que o executor seja a única diferença entre eles.
      */
     static final int BACKLOG = 1024;
 
