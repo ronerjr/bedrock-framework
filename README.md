@@ -26,6 +26,109 @@ See our [Architectural Decision Records (ADRs)](docs/adr/) for documented trade-
 
 ---
 
+## 🗺️ Architecture at a Glance
+
+Bedrock is one Java library (`bedrock-core`) with no runtime dependencies. Your application is the only other
+box in the picture. The diagram below is the container view (C4 level 2): what runs in the JVM and how the
+parts talk to each other.
+
+```mermaid
+flowchart LR
+    client["Client<br/>(browser, curl, another service)"]
+    db[("Database<br/>(SQLite, PostgreSQL, ...)")]
+
+    subgraph jvm["JVM 21 (your application)"]
+        direction TB
+        subgraph core["bedrock-core (zero runtime dependencies)"]
+            http["HTTP server<br/>com.sun.net.httpserver<br/>virtual thread per request"]
+            ws["WebSocket server<br/>NIO, RFC 6455<br/>own port"]
+            router["Router<br/>method + raw path"]
+            pipeline["Pipeline<br/>before → handler → after → flush"]
+            ioc["IoC container<br/>constructor injection,<br/>cycle detection (DFS)"]
+            json["BedrockJson<br/>own parser and writer"]
+            jdbc["BedrockJdbc<br/>query, update, optional pool"]
+            guards["Guards<br/>JWT HS256, rate limit,<br/>body size limit"]
+        end
+        app["Your code<br/>@BedrockController, @BedrockComponent,<br/>@BedrockSocket"]
+    end
+
+    client -- "HTTP" --> http
+    client -- "WebSocket" --> ws
+    http --> router --> pipeline
+    pipeline --> guards
+    pipeline --> app
+    ws --> app
+    app --> ioc
+    app --> json
+    app --> jdbc
+    jdbc --> db
+```
+
+### Request lifecycle
+
+What happens between the first byte and the response, for one HTTP request. The `Context` buffers the response;
+it reaches the socket only at the final `flush()`:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant S as HttpServer (JDK)
+    participant B as BedrockApp
+    participant M as Before middlewares
+    participant R as Router
+    participant H as Your handler
+    participant A as After middlewares
+
+    C->>S: HTTP request
+    S->>B: exchange (virtual thread)
+    B->>B: new Context(exchange, pathParams)
+    B->>M: run in registration order
+    alt a middleware throws
+        M-->>B: exception
+        B->>B: handleException → 400 / 401 / 413 / 429 / 500
+    else all pass
+        B->>R: findHandler(method, rawPath)
+        alt no route
+            R-->>B: none → 404
+        else route found
+            R-->>B: handler
+            B->>H: handler(ctx)
+            H-->>B: ctx.ok(...) / ctx.created(...) (buffered)
+        end
+    end
+    B->>A: run after middlewares
+    B->>S: ctx.flush() (status, headers, body)
+    S-->>C: HTTP response
+```
+
+### Inside the IoC container
+
+Constructor injection resolves dependencies depth-first. A class is in the `resolving` set while its own
+dependencies are being resolved, so a cycle is detected the moment it closes:
+
+```mermaid
+flowchart TD
+    start(["resolve class X"]) --> known{"instance already created?"}
+    known -- yes --> done(["return the instance"])
+    known -- no --> iface{"X is an interface?"}
+    iface -- yes --> bound{"bind(X, Impl) or<br/>exactly one implementation?"}
+    bound -- "several implementations" --> ambiguous(["BedrockException: Ambiguous dependency"])
+    bound -- "none" --> missing(["BedrockException: Could not resolve dependency for interface"])
+    bound -- yes --> registered
+    iface -- no --> registered{"registered with app.register?"}
+    registered -- no --> notreg(["BedrockException: Could not resolve dependency"])
+    registered -- yes --> cycle{"X in resolving?"}
+    cycle -- yes --> loop(["BedrockException: Circular dependency detected"])
+    cycle -- no --> resolve["add X to resolving,<br/>resolve each constructor parameter"]
+    resolve --> create["create instance, run @BedrockInit,<br/>remove X from resolving"]
+    create --> done
+```
+
+The design choices behind these diagrams are recorded as ADRs in [`docs/adr/`](docs/adr/).
+
+---
+
 ## 🚀 Getting Started
 
 ### 1. Build the Framework
@@ -190,6 +293,7 @@ Bedrock is secure by default. Each limit below can be changed explicitly:
 | WebSocket handshake / idle timeout | 10 s to complete the upgrade; 5 min without inbound bytes | `app.getWebSocketServer().setTimeouts(handshake, idle)` |
 | WebSocket browser origins | Same host name as the endpoint (any port); anything else gets HTTP 403 | `app.getWebSocketServer().allowOrigins("https://app.example")` |
 | WebSocket slow consumers | A client more than 1024 frames behind is closed; broadcasts never wait for it | Built in |
+| HTTP accept backlog | 0 (the JDK's small default queue). A burst of hundreds of simultaneous connections waits for TCP retransmission, adding about 1 s per round. Known limitation, see [ADR 002](docs/adr/0002-threads-virtuais-por-requisicao.md) | Not configurable yet |
 | Authentication (JWT HS256) | Off; `app.requireJwt(secret, "/api/")` protects a path prefix with 401 for missing or invalid tokens | Load the secret (≥ 32 bytes) from an environment variable. Educational implementation: see the note in `JwtCodec` |
 | Request rate per client IP | Off | `app.rateLimit(20, 5)`: bursts of 20, then 5 requests per second; refused requests get 429 with `Retry-After` |
 | Developer tools (`/bedrock/ui`, `/bedrock/api/routes`) | Enabled | `app.devTools(false)` returns 404 for both routes |
@@ -260,6 +364,37 @@ Stop memorizing ORM magic and learn how Java actually communicates with relation
 2. **SQL Injection Defense:** Parameterized queries with `?` separate the compiled SQL structure from user data, eliminating SQL injection vulnerabilities by design.
 3. **The `RowMapper<T>` Pattern:** Understand how ORMs take a cursor (`ResultSet`) and construct Java 21 Records row by row, with strict try-with-resources resource management.
 4. **Pre-configured Bean Injection:** Use `app.registerInstance(BedrockJdbc.class, db)` to inject database clients directly into repositories (`IUserRepository` / `SqliteUserRepository`).
+
+---
+
+## 📊 Benchmarks
+
+The thread model behind the HTTP server was measured with JMH. Five hundred simultaneous requests, each handler
+waiting 50 ms, on a 16-core machine (see [`benchmarks/README.md`](benchmarks/README.md) for the setup):
+
+| Server | Mean per batch of 500 | Platform threads with requests in flight |
+|--------|-----------------------|------------------------------------------|
+| Virtual thread per request (JDK `HttpServer`) | 97 ms ± 10 | 26 |
+| Fixed pool of 200 platform threads (JDK `HttpServer`) | 158 ms ± 6 | 225 |
+| `BedrockApp` as shipped in 3.0.0 | 1418 ms ± 1515 | not measured |
+
+The `BedrockApp` row is not a measure of the executor. It uses the JDK's default accept backlog, which is what
+slows the batch. The two JDK rows use backlog 1024. See the table of limits above and
+[ADR 002](docs/adr/0002-threads-virtuais-por-requisicao.md), section 5.
+
+Virtual threads remove the concurrency cap of a pool. They do not make CPU-bound code faster, and they do not
+replace a connection pool in front of the database.
+
+---
+
+## 📚 Architectural Decision Records
+
+| ADR | Decision |
+|-----|----------|
+| [0001](docs/adr/0001-websockets-rfc6455-nio-virtual-threads.md) | WebSockets written on NIO, one virtual thread per connection |
+| [0002](docs/adr/0002-threads-virtuais-por-requisicao.md) | One virtual thread per HTTP request, and what it does not solve |
+| [0003](docs/adr/0003-ioc-com-deteccao-de-ciclo-por-dfs.md) | IoC with cycle detection by depth-first search |
+| [0004](docs/adr/0004-zero-dependencias-e-json-proprio.md) | Zero runtime dependencies and a JSON parser written in the project |
 
 ---
 
