@@ -163,8 +163,8 @@ public class BedrockApp implements AutoCloseable {
 
     /**
      * Sets how many TCP connections may wait to be accepted by the HTTP server. When the queue is full, the
-     * operating system drops the extra TCP handshakes, and each client retries after a delay of about one
-     * second. The default is {@link #DEFAULT_ACCEPT_BACKLOG}.
+     * operating system drops the extra TCP handshakes. Each client then retries, and on Linux the first retry
+     * usually comes after about one second. The default is {@link #DEFAULT_ACCEPT_BACKLOG}.
      *
      * <p>Must be called before {@link #start()}.</p>
      *
