@@ -21,7 +21,7 @@
         <dependency>
             <groupId>io.github.ronerjr</groupId>
             <artifactId>bedrock-core</artifactId>
-            <version>3.0.0</version>
+            <version>3.0.1</version>
         </dependency>
         <dependency>
             <groupId>org.openjdk.jmh</groupId>

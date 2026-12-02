@@ -9,7 +9,7 @@ Three servers are compared. They differ only in the executor that runs each requ
 
 | Name | Server | Executor |
 |------|--------|----------|
-| `bedrock` | `BedrockApp`, as shipped in 3.0.0 | Virtual thread per request (hard-coded) |
+| `bedrock` | `BedrockApp`, as shipped in 3.0.1 | Virtual thread per request (hard-coded) |
 | `virtual` | JDK `HttpServer` | `Executors.newVirtualThreadPerTaskExecutor()` |
 | `platform200` | JDK `HttpServer` | `Executors.newFixedThreadPool(200)`, platform threads |
 
@@ -20,7 +20,7 @@ of them. The client is the JDK `HttpClient` with HTTP/1.1, running on virtual th
 
 - AMD Ryzen 7 5825U, 16 logical cores, 30 GiB RAM, Linux 7.0
 - OpenJDK 21.0.6
-- JMH 1.37, bedrock-core 3.0.0 from Maven Central
+- JMH 1.37, bedrock-core 3.0.1 from Maven Central
 
 Results depend on the machine. Run the benchmarks on your own hardware before drawing conclusions.
 
@@ -59,9 +59,9 @@ Allocation includes the client, which is the same code for all three. It is not 
 TCP retransmission, and the batch took a multiple of about one second. The row then read 1418 ± 1515 ms.
 
 `BedrockApp` now defaults to backlog `1024` (`DEFAULT_ACCEPT_BACKLOG`), so the row above is the same executor
-with the same backlog as the raw servers: 95 ± 4 ms. This row was measured with the framework built from this
-repository, not with the `bedrock-core` 3.0.0 artifact. To reproduce it, put the built framework classes first on
-the classpath:
+with the same backlog as the raw servers: 95 ± 4 ms. The `bedrock-core` 3.0.1 artifact contains this fix. The row
+above was measured with the framework built from this repository, which is the same code. To reproduce it, put the
+built framework classes first on the classpath:
 
 ```bash
 java -cp "../bedrock-core/target/classes:target/classes:$(cat target/cp.txt)" \
